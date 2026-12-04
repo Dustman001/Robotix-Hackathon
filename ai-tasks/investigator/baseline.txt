@@ -1,0 +1,2 @@
+# Baseline: greenfield repository, no code before this feature (2026-12-02).
+# Build/tests: none existed. No pre-existing warnings or failures.

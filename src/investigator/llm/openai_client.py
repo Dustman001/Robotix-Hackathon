@@ -1,0 +1,75 @@
+"""OpenAI backend: Responses API ``responses.parse`` with a Pydantic ``text_format``."""
+
+from __future__ import annotations
+
+import logging
+
+import openai
+
+from investigator.llm.base import (
+    LLMAuthError,
+    LLMConfigError,
+    LLMError,
+    LLMRateLimitError,
+    LLMRefusalError,
+    LLMResponseError,
+    LLMTimeoutError,
+    T,
+)
+
+logger = logging.getLogger(__name__)
+
+PROVIDER = "openai"
+
+
+class OpenAILLM:
+    name = PROVIDER
+
+    def __init__(self, api_key: str, model: str, timeout_s: float) -> None:
+        self.model = model
+        self._client = openai.AsyncOpenAI(api_key=api_key, timeout=timeout_s, max_retries=2)
+
+    async def generate(self, *, system: str, user: str, schema: type[T]) -> T:
+        try:
+            resp = await self._client.responses.parse(
+                model=self.model, instructions=system, input=user, text_format=schema
+            )
+        except (openai.AuthenticationError, openai.PermissionDeniedError) as err:
+            raise LLMAuthError(
+                PROVIDER, "La clave de OpenAI fue rechazada; revísela en Configuración"
+            ) from err
+        except openai.NotFoundError as err:
+            raise LLMConfigError(PROVIDER, f"OpenAI no reconoce el modelo {self.model}") from err
+        except openai.RateLimitError as err:
+            raise LLMRateLimitError(PROVIDER, "OpenAI limitó las solicitudes; inténtelo más tarde") from err
+        except openai.APITimeoutError as err:
+            raise LLMTimeoutError(PROVIDER, "OpenAI no respondió a tiempo") from err
+        except openai.APIStatusError as err:
+            logger.warning("openai status=%s request_id=%s", err.status_code, err.request_id)
+            raise LLMError(
+                PROVIDER, f"Error de OpenAI ({err.status_code})", retryable=err.status_code >= 500
+            ) from err
+        except openai.APIConnectionError as err:
+            raise LLMError(PROVIDER, "No se pudo conectar con OpenAI", retryable=True) from err
+        except ValueError as err:
+            # parse() validates inside the SDK: truncated or non-JSON output raises pydantic's
+            # ValidationError rather than returning output_parsed=None (CR-17).
+            logger.warning("openai unparseable output model=%s error=%s", self.model, type(err).__name__)
+            raise LLMResponseError(
+                PROVIDER, "OpenAI devolvió datos que no cumplen el esquema (posiblemente truncados)"
+            ) from err
+
+        for item in resp.output or []:
+            for content in getattr(item, "content", None) or []:
+                if getattr(content, "type", None) == "refusal":
+                    raise LLMRefusalError(PROVIDER, "El modelo de OpenAI rechazó la solicitud")
+        parsed = resp.output_parsed
+        if parsed is None:
+            raise LLMResponseError(PROVIDER, "OpenAI no devolvió datos estructurados")
+        return parsed
+
+    async def list_models(self) -> list[str]:
+        return sorted([m.id async for m in self._client.models.list()])
+
+    async def aclose(self) -> None:
+        await self._client.close()

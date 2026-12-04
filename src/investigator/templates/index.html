@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Análisis · Investigator{% endblock %}
+{% block content %}
+<section id="input-section" class="panel">
+  <form id="analysis-form" data-max-chars="{{ max_chars }}">
+    <label for="article-text" class="label">Pegue el texto del artículo científico</label>
+    <textarea id="article-text" name="text" rows="14" maxlength="{{ max_chars }}"
+              placeholder="Título, resumen, métodos, resultados, discusión…" required></textarea>
+    <div class="form-row">
+      <span id="char-counter" class="muted">0 / {{ '{:,}'.format(max_chars) }} caracteres</span>
+      <span class="badge provider" id="provider-badge">Proveedor: {{ active_label }}</span>
+      <button type="submit" id="analyze-btn">Analizar</button>
+    </div>
+    <p id="form-error" class="error" role="alert" hidden></p>
+  </form>
+</section>
+
+<section id="results-section" hidden>
+  <div id="status-bar" class="panel status" aria-live="polite">
+    <span id="status-text">Preparando…</span>
+    <span id="status-provider" class="badge provider"></span>
+    <span id="status-counts" class="muted"></span>
+    <a href="/" class="button-link">Nuevo análisis</a>
+  </div>
+  <div class="columns">
+    <article class="panel article-view" aria-label="Artículo">
+      <h2>Artículo</h2>
+      <div id="article-view"></div>
+    </article>
+    <section class="panel findings" aria-label="Hallazgos">
+      <h2>Hallazgos</h2>
+      <p id="findings-note" class="muted" hidden></p>
+      <div id="cards"></div>
+    </section>
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', path='app.js') }}"></script>
+{% endblock %}

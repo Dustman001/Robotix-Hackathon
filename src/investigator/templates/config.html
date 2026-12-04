@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Configuración · Investigator{% endblock %}
+{% block content %}
+<section class="panel">
+  <h1>Configuración de modelos</h1>
+  <p>
+    Si guarda una clave de API y elige un modelo, el análisis usará ese proveedor (el primero
+    según el orden de prioridad). Sin claves, se usa <strong>Claude Code (headless)</strong> con
+    su sesión iniciada.
+  </p>
+  <p class="notice">
+    El texto del artículo y las fuentes encontradas se envían al proveedor activo.
+    Proveedor activo: <strong id="active-label">{{ view.active.label }}</strong>
+  </p>
+  <p id="config-error" class="error" role="alert" hidden></p>
+</section>
+
+<section id="providers" class="provider-grid" aria-label="Proveedores"></section>
+
+<section class="panel">
+  <h2>Orden de prioridad</h2>
+  <ol id="priority-list" class="priority"></ol>
+  <button type="button" id="save-priority">Guardar orden</button>
+</section>
+
+<section class="panel">
+  <h2>Alternativa: Claude Code (headless)</h2>
+  <p>Modelo: <code>{{ cli_model }}</code> (variable <code>INVESTIGATOR_CLAUDE_CLI_MODEL</code>)</p>
+  <p>Estado: <span id="cli-status" class="badge">comprobando…</span></p>
+</section>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', path='config.js') }}"></script>
+{% endblock %}
