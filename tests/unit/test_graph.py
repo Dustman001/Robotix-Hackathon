@@ -132,8 +132,44 @@ async def test_displayed_evidence_quote_is_source_text() -> None:
 
     events = await _run(FakeLLM(assess=assess), FakeSearch())
     quote = _of(events, "evidence_assessed")[0]["evidence"][0]["quote"]
-    assert quote == "Bleeding was more common"
+    assert quote == "Bleeding was more common."  # the whole source sentence (CR-18)
     assert quote in SOURCE_TEXT
+
+
+@pytest.mark.parametrize(
+    "quote",
+    ["Bleeding", "more", "eduction in the risk", "was associated with a 44"],
+    ids=["one-word", "short", "starts-mid-word", "four-whole-words-kept"],
+)
+async def test_evidence_quote_length_and_word_boundaries(quote: str) -> None:
+    # CR-18: fewer than 4 words or a match inside a word is not verified evidence.
+    def assess(user: str) -> Assessment:
+        return Assessment(
+            judgements=[SourceJudgement(source_id="S1", stance="supports", quote=quote, rationale="r")],
+            verdict="supported",
+            rationale="r",
+        )
+
+    assessed = _of(await _run(FakeLLM(assess=assess), FakeSearch()), "evidence_assessed")[0]
+    kept = len(assessed["evidence"]) == 1
+    assert kept is (quote == "was associated with a 44")
+
+
+async def test_truncated_quote_is_shown_with_its_whole_sentence() -> None:
+    # CR-18: a quote cut short of the sentence's qualifier is displayed in full context.
+    def assess(user: str) -> Assessment:
+        return Assessment(
+            judgements=[
+                SourceJudgement(
+                    source_id="S1", stance="supports", quote="a 44 percent reduction in", rationale="r"
+                )
+            ],
+            verdict="supported",
+            rationale="r",
+        )
+
+    assessed = _of(await _run(FakeLLM(assess=assess), FakeSearch()), "evidence_assessed")[0]
+    assert assessed["evidence"][0]["quote"] == SOURCE_TEXT.split(" Bleeding")[0]
 
 
 async def test_supported_without_verified_support_downgraded() -> None:

@@ -1,4 +1,8 @@
-"""Anthropic (Claude API) backend: ``beta.messages.parse`` with structured output.
+"""Anthropic (Claude API) backend: ``beta.messages.create`` with ``output_config.format``.
+
+The response is validated here rather than with ``beta.messages.parse``: ``parse`` validates
+inside the SDK, so a refusal or a truncated answer that carries text surfaces as a pydantic
+error before ``stop_reason`` can be read (CR-22). Here ``stop_reason`` is checked first.
 
 Per the claude-api skill: Opus 5.5 runs adaptive thinking by default (``thinking`` is not set;
 ``disabled`` is a 400), sampling parameters don't exist in SDK 2.x, and the server-side refusal
@@ -10,6 +14,8 @@ from __future__ import annotations
 import logging
 
 import anthropic
+import pydantic
+from anthropic.types.beta import BetaTextBlock
 
 from investigator.llm.base import (
     LLMAuthError,
@@ -38,12 +44,14 @@ class AnthropicLLM:
 
     async def generate(self, *, system: str, user: str, schema: type[T]) -> T:
         try:
-            resp = await self._client.beta.messages.parse(
+            resp = await self._client.beta.messages.create(
                 model=self.model,
                 max_tokens=MAX_TOKENS,
                 system=system,
                 messages=[{"role": "user", "content": user}],
-                output_format=schema,
+                output_config={
+                    "format": {"type": "json_schema", "schema": anthropic.transform_schema(schema)}
+                },
                 betas=[FALLBACK_BETA],
                 fallbacks="default",
             )
@@ -66,13 +74,6 @@ class AnthropicLLM:
             ) from err
         except anthropic.APIConnectionError as err:
             raise LLMError(PROVIDER, "No se pudo conectar con Anthropic", retryable=True) from err
-        except ValueError as err:
-            # parse() validates the text against the schema inside the SDK, so truncated or
-            # non-JSON output raises pydantic's ValidationError before stop_reason is visible (CR-17).
-            logger.warning("anthropic unparseable output model=%s error=%s", self.model, type(err).__name__)
-            raise LLMResponseError(
-                PROVIDER, "Anthropic devolvió datos que no cumplen el esquema (posiblemente truncados)"
-            ) from err
 
         if resp.stop_reason == "refusal":
             category = getattr(resp.stop_details, "category", None) if resp.stop_details else None
@@ -80,10 +81,19 @@ class AnthropicLLM:
             raise LLMRefusalError(PROVIDER, "El modelo de Anthropic rechazó la solicitud")
         if resp.stop_reason == "max_tokens":
             raise LLMResponseError(PROVIDER, "La respuesta de Anthropic quedó truncada")
-        parsed = resp.parsed_output
-        if parsed is None:
+        text = next((b.text for b in resp.content if isinstance(b, BetaTextBlock)), None)
+        if text is None:
             raise LLMResponseError(PROVIDER, "Anthropic no devolvió datos estructurados")
-        return parsed
+        try:
+            return schema.model_validate_json(text)
+        except pydantic.ValidationError as err:
+            logger.warning(
+                "anthropic output failed schema model=%s stop_reason=%s request_id=%s",
+                self.model,
+                resp.stop_reason,
+                resp._request_id,
+            )
+            raise LLMResponseError(PROVIDER, "Anthropic devolvió datos que no cumplen el esquema") from err
 
     async def list_models(self) -> list[str]:
         return [m.id async for m in self._client.models.list()]

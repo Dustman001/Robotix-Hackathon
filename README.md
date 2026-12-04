@@ -2,7 +2,8 @@
 
 Aplicación web local que revisa un artículo científico, extrae sus hallazgos y busca en la web
 evidencias que los respalden o contradigan. Cada evidencia muestra una cita que el programa
-comprueba que aparece en la fuente; los veredictos sin citas verificadas se rebajan a
+comprueba que aparece tal cual en la fuente (palabras completas, al menos cuatro), junto con la
+frase completa de la fuente que la contiene; los veredictos sin citas verificadas se rebajan a
 «evidencia insuficiente».
 
 - Orquestación: LangGraph. Búsqueda: Firecrawl autoalojado. Interfaz: FastAPI + JavaScript.

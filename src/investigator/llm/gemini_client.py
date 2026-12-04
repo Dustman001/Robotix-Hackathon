@@ -26,6 +26,13 @@ logger = logging.getLogger(__name__)
 PROVIDER = "google"
 
 
+def _is_invalid_key(err: genai_errors.ClientError) -> bool:
+    """Google answers a bad API key with 400 INVALID_ARGUMENT / reason API_KEY_INVALID (CR-23)."""
+    if err.status == "UNAUTHENTICATED":
+        return True
+    return err.code == 400 and "API_KEY_INVALID" in str(err.details)
+
+
 class GeminiLLM:
     name = PROVIDER
 
@@ -58,7 +65,7 @@ class GeminiLLM:
                 model=self.model, contents=user, config=config
             )
         except genai_errors.ClientError as err:
-            if err.code in (401, 403):
+            if err.code in (401, 403) or _is_invalid_key(err):
                 raise LLMAuthError(
                     PROVIDER, "La clave de Google fue rechazada; revísela en Configuración"
                 ) from err

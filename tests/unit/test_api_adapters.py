@@ -7,6 +7,7 @@ import anthropic
 import httpx2
 import openai
 import pytest
+from anthropic.types.beta import BetaTextBlock
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types as genai_types
@@ -49,45 +50,45 @@ class _Recorder:
         return self.result
 
 
-def _anthropic_with(parse: _Recorder) -> AnthropicLLM:
+def _anthropic_with(create: _Recorder) -> AnthropicLLM:
     llm = AnthropicLLM("sk-ant-test", "claude-opus-5-5", 10)
-    llm._client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(parse=parse)))  # type: ignore[assignment]
+    llm._client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=create)))  # type: ignore[assignment]
     return llm
 
 
-async def test_anthropic_returns_parsed_output() -> None:
-    parse = _Recorder(
-        SimpleNamespace(stop_reason="end_turn", stop_details=None, parsed_output=Answer(ok=True))
+def _anthropic_reply(text: str | None, stop_reason: str = "end_turn", **extra: Any) -> SimpleNamespace:
+    content = [] if text is None else [BetaTextBlock(type="text", text=text)]
+    return SimpleNamespace(
+        stop_reason=stop_reason, stop_details=None, content=content, _request_id="req_1", **extra
     )
-    result = await _anthropic_with(parse).generate(system="s", user="u", schema=Answer)
+
+
+async def test_anthropic_returns_parsed_output() -> None:
+    create = _Recorder(_anthropic_reply('{"ok": true}'))
+    result = await _anthropic_with(create).generate(system="s", user="u", schema=Answer)
     assert result == Answer(ok=True)
-    kw = parse.kwargs[0]
-    assert kw["output_format"] is Answer
+    kw = create.kwargs[0]
+    assert kw["output_config"]["format"] == {
+        "type": "json_schema",
+        "schema": anthropic.transform_schema(Answer),
+    }
     assert kw["model"] == "claude-opus-5-5"
     assert kw["system"] == "s"
     assert "temperature" not in kw and "thinking" not in kw
 
 
 async def test_anthropic_passes_fallbacks_default() -> None:
-    parse = _Recorder(
-        SimpleNamespace(stop_reason="end_turn", stop_details=None, parsed_output=Answer(ok=True))
-    )
-    await _anthropic_with(parse).generate(system="s", user="u", schema=Answer)
-    assert parse.kwargs[0]["fallbacks"] == "default"
-    assert parse.kwargs[0]["betas"] == ["server-side-fallback-2026-07-01"]
+    create = _Recorder(_anthropic_reply('{"ok": true}'))
+    await _anthropic_with(create).generate(system="s", user="u", schema=Answer)
+    assert create.kwargs[0]["fallbacks"] == "default"
+    assert create.kwargs[0]["betas"] == ["server-side-fallback-2026-07-01"]
 
 
 async def test_anthropic_refusal_raises() -> None:
-    parse = _Recorder(
-        SimpleNamespace(
-            stop_reason="refusal",
-            stop_details=SimpleNamespace(category="cyber"),
-            parsed_output=None,
-            _request_id="req_1",
-        )
-    )
+    reply = _anthropic_reply(None, "refusal")
+    reply.stop_details = SimpleNamespace(category="cyber")
     with pytest.raises(LLMRefusalError):
-        await _anthropic_with(parse).generate(system="s", user="u", schema=Answer)
+        await _anthropic_with(_Recorder(reply)).generate(system="s", user="u", schema=Answer)
 
 
 async def test_anthropic_auth_error_mapped() -> None:
@@ -288,6 +289,67 @@ async def test_gemini_redirect_loop_mapped_retryable() -> None:
     with pytest.raises(LLMError) as info:
         await _gemini_with(gen).generate(system="s", user="u", schema=Answer)
     assert info.value.retryable is True
+
+
+async def test_anthropic_refusal_with_text_is_refusal_through_sdk() -> None:
+    # CR-22: a refusal that carries text must not be reported as a schema error.
+    llm = AnthropicLLM("sk-ant-test", "claude-opus-5-5", 10)
+    body = _anthropic_message("I can't help with that.", "refusal")
+    llm._client = anthropic.AsyncAnthropic(api_key="k", http_client=_mock_http(body), max_retries=0)
+    with pytest.raises(LLMRefusalError):
+        await llm.generate(system="s", user="u", schema=Answer)
+
+
+async def test_anthropic_truncated_output_says_truncated() -> None:
+    llm = AnthropicLLM("sk-ant-test", "claude-opus-5-5", 10)
+    body = _anthropic_message('{"ok": tr', "max_tokens")
+    llm._client = anthropic.AsyncAnthropic(api_key="k", http_client=_mock_http(body), max_retries=0)
+    with pytest.raises(LLMResponseError) as info:
+        await llm.generate(system="s", user="u", schema=Answer)
+    assert "truncada" in info.value.user_message
+
+
+async def test_anthropic_prose_is_schema_error_not_truncation() -> None:
+    llm = AnthropicLLM("sk-ant-test", "claude-opus-5-5", 10)
+    body = _anthropic_message("Lo siento, no puedo responder en JSON.", "end_turn")
+    llm._client = anthropic.AsyncAnthropic(api_key="k", http_client=_mock_http(body), max_retries=0)
+    with pytest.raises(LLMResponseError) as info:
+        await llm.generate(system="s", user="u", schema=Answer)
+    assert "esquema" in info.value.user_message and "trunc" not in info.value.user_message
+
+
+_GEMINI_BAD_KEY = {
+    "error": {
+        "code": 400,
+        "message": "API key not valid. Please pass a valid API key.",
+        "status": "INVALID_ARGUMENT",
+        "details": [
+            {
+                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                "reason": "API_KEY_INVALID",
+                "domain": "googleapis.com",
+            }
+        ],
+    }
+}
+
+
+async def test_gemini_invalid_key_400_is_auth_error() -> None:
+    # CR-23: Google reports a bad key as 400 API_KEY_INVALID, not 401.
+    gen = _Recorder(exc=genai_errors.ClientError(400, _GEMINI_BAD_KEY))
+    with pytest.raises(LLMAuthError) as info:
+        await _gemini_with(gen).generate(system="s", user="u", schema=Answer)
+    assert "clave" in info.value.user_message
+    assert len(gen.kwargs) == 1  # not retried
+
+
+async def test_gemini_other_400_is_not_auth_error() -> None:
+    gen = _Recorder(
+        exc=genai_errors.ClientError(400, {"error": {"message": "bad", "status": "INVALID_ARGUMENT"}})
+    )
+    with pytest.raises(LLMError) as info:
+        await _gemini_with(gen).generate(system="s", user="u", schema=Answer)
+    assert not isinstance(info.value, LLMAuthError)
 
 
 def test_factory_builds_cli_when_choice_is_cli() -> None:

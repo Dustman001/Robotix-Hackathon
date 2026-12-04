@@ -278,3 +278,104 @@ Run `/validate investigator`, then `/review-code investigator` (Delta mode). Do 
 
 ### Next step
 Run `/validate investigator`, then `/review-code investigator`. Do not commit before both pass.
+
+## Fix round 4
+
+**Generated**: 2026-12-03 23:10 (-04:00)
+**Mode**: Fix (round 4), on optional follow-ups. The review was APPROVED with nothing blocking; the user chose the scope **CR-18, CR-22, CR-23** when asked at the start of this run.
+**Branch**: `feature/investigator` @ `dee995e` + uncommitted changes
+**Status**: COMPLETE
+**Not in scope (still open)**: CR-3–CR-16, CR-19–CR-21, CR-24–CR-27. CR-24 is partly addressed for Anthropic only: its broad `except ValueError` was removed, and validation now catches `pydantic.ValidationError` and logs `stop_reason` and `request_id`. OpenAI and Gemini are unchanged.
+
+### CR-18 — evidence accepted any substring (sub-word, truncated, one-word quotes) — FIXED
+- **Change**: `src/investigator/quotes.py`
+  - `locate_exact` (`:129`) now accepts only matches that start and end on word boundaries in the normalised text (`_on_word_boundaries`, `:123`). It scans later occurrences, so a whole-word match after a sub-word one is still found.
+  - New `evidence_span` (`:184`) requires at least `MIN_EVIDENCE_WORDS = 4` normalised words (`:24`) and widens the match with `sentence_bounds` (`:153`). That function extends to the containing sentence: `.`, `!` or `?` followed by whitespace, or a newline, so decimals are unaffected. It is capped at 300 characters on each side.
+  - `filter_evidence` uses `evidence_span` (`src/investigator/graph.py:97`). The displayed quote is the full source sentence, so a quote cut short of "not" shows the "not".
+- **Evidence**: probe (scratchpad `ev_probe.py`):
+
+  | Quote | Result |
+  |---|---|
+  | `'associated with an increase in'` | `'The drug was not associated with an increase in mortality.'` |
+  | `'significant'` | `None` |
+  | `'effect was significant in'` against "insignificant" | `None` |
+  | 800-word filler run | context capped |
+
+- **Tests** (all pass):
+  - `test_quotes.py::test_exact_locate_requires_word_boundaries`
+  - `::test_exact_locate_finds_later_whole_word_occurrence`
+  - `::test_evidence_span_shows_the_negated_sentence`
+  - `::test_evidence_span_requires_min_words`
+  - `::test_sentence_bounds_ignores_decimal_points_and_caps_context`
+  - `test_graph.py::test_evidence_quote_length_and_word_boundaries[one-word,short,starts-mid-word,four-whole-words-kept]`. The mid-word case "eduction in the risk" is a substring of the source after normalisation, but it is rejected.
+  - `test_graph.py::test_truncated_quote_is_shown_with_its_whole_sentence`
+- **Live**: `test_e2e_live` (real `claude` CLI + Firecrawl) PASSED under the stricter rule. It asserts at least one verified evidence item, and each displayed quote is a substring of its source.
+
+### CR-22 — Anthropic refusal with text reported as a schema error — FIXED
+- **Change**: `src/investigator/llm/anthropic_client.py`
+  - It now calls `beta.messages.create` (`:47`) with `output_config={"format": {"type": "json_schema", "schema": anthropic.transform_schema(schema)}}`. This is the claude-api skill's documented raw-schema form, replacing `beta.messages.parse`.
+  - It checks `stop_reason` first: refusal → `LLMRefusalError` (`:78`), `max_tokens` → `LLMResponseError` "quedó truncada" (`:82`).
+  - It then validates the first `BetaTextBlock` with `schema.model_validate_json` (`:88`). A `pydantic.ValidationError` maps to `LLMResponseError` "no cumplen el esquema", with a WARNING log of `stop_reason` and `request_id`.
+  - Fix round 3's `except ValueError` was removed from this adapter.
+- **Evidence**:
+  - `MockTransport` probe through the real SDK: a refusal carrying text → `LLMRefusalError` (before: `LLMResponseError` "…esquema (posiblemente truncados)").
+  - The captured request body has keys `fallbacks, max_tokens, messages, model, output_config, system`; `output_config.format` holds the JSON schema; the `anthropic-beta: server-side-fallback-2026-07-01` header is present; there is no `output_format` key. This is the same wire shape `parse()` sent.
+- **Tests**:
+  - `test_api_adapters.py::test_anthropic_refusal_with_text_is_refusal_through_sdk`
+  - `::test_anthropic_truncated_output_says_truncated`
+  - `::test_anthropic_prose_is_schema_error_not_truncation`
+  - The existing CR-17 tests `test_anthropic_unparseable_output_is_response_error[truncated,prose]` still pass.
+- **Not verified live**: no Anthropic API key on this machine (Level 4 step 9).
+
+### CR-23 — invalid Gemini key shown as "Error de Google (400)" — FIXED
+- **Change**: `src/investigator/llm/gemini_client.py`
+  - `_is_invalid_key` (`:29`) recognises `status == "UNAUTHENTICATED"`, or a 400 whose details contain `API_KEY_INVALID`.
+  - The `ClientError` branch maps it to `LLMAuthError` (`:68`), so the analysis fails with "La clave de Google fue rechazada; revísela en Configuración". That is a provider-level error with no retry.
+- **Tests**:
+  - `test_api_adapters.py::test_gemini_invalid_key_400_is_auth_error`, using the documented error body; it asserts one attempt.
+  - `::test_gemini_other_400_is_not_auth_error`
+- **Not verified live**: Google's actual error body for a bad key. Check it during Level 4 step 9.
+
+### Existing tests changed
+- `test_api_adapters.py`:
+  - `test_anthropic_returns_parsed_output`
+  - `test_anthropic_passes_fallbacks_default`
+  - `test_anthropic_refusal_raises`
+  - `test_anthropic_auth_error_mapped` (via the `_anthropic_with` helper)
+
+  The fake moved from `beta.messages.parse` to `beta.messages.create`, because the adapter calls a different SDK method (CR-22). The assertions are kept and translated:
+  - the schema check now compares `output_config.format.schema` with `transform_schema(Answer)` instead of `output_format is Answer`;
+  - model, system, no `temperature`/`thinking`, `fallbacks`, betas, refusal and auth are unchanged.
+- `test_graph.py::test_displayed_evidence_quote_is_source_text`: the expected display changed from `"Bleeding was more common"` to `"Bleeding was more common."`, the whole source sentence. This is the intended CR-18 behaviour, and the requirement still holds: the displayed text is the source's words and a substring of the source.
+
+### Files (this round)
+- Modified:
+  - `src/investigator/quotes.py`
+  - `src/investigator/graph.py`
+  - `src/investigator/llm/anthropic_client.py`
+  - `src/investigator/llm/gemini_client.py`
+  - `tests/unit/test_api_adapters.py`
+  - `tests/unit/test_graph.py`
+  - `tests/unit/test_quotes.py`
+  - `README.md` (intro now says evidence quotes must be whole words, at least four, and are shown in their full sentence)
+- No new dependencies. `pydantic` and `anthropic` are already direct dependencies.
+
+### Deviations (this round)
+| # | Planned | Actual | Reason | Recommendation |
+|---|---|---|---|---|
+| 1 | Plan Task 6: Anthropic via `beta.messages.parse(output_format=…)` | `beta.messages.create(output_config.format=…)` + `model_validate_json` (`anthropic_client.py:47,88`) | CR-22: `parse` validates inside the SDK and hides `stop_reason` | PLAN UPDATE NEEDED |
+| 2 | Plan quote-matching row / AC-3: evidence quote verified in the source | Whole-word exact match, ≥ 4 words, displayed as the full sentence (`quotes.py:184`) | CR-18 | PLAN UPDATE NEEDED (extends VD-15) |
+| 3 | google-genai row: 401/403 → auth | also 400 `API_KEY_INVALID` / `UNAUTHENTICATED` → auth (`gemini_client.py:29,68`) | CR-23 | PLAN UPDATE NEEDED (extends VD-16/VD-17) |
+
+### Validation commands (full re-run)
+| Level | Command | Exit | Result | Notes |
+|---|---|---|---|---|
+| 1 | `uv run python -m compileall -q src` | 0 | PASS | |
+| 1 | `uv run ruff check . && uv run ruff format --check . && uv run mypy` | 0 | PASS | 46 files formatted; mypy strict 0 issues in 21 files |
+| 2 | `uv run pytest -q -p no:cacheprovider` | 0 | 156/0/0 | was 141; +15 test cases |
+| 3 | `uv run pytest -m integration tests/integration -q -p no:cacheprovider` | 1 | 4 passed / 1 failed | `test_e2e_live` and the 3 live CLI tests PASSED. `test_live_search_returns_sources` FAILED: Firecrawl returned `[]`, with 14 "Blocked by anti-bot measures" log lines in 3 min. This is the DuckDuckGo environment issue (CR-16), not a code change; `firecrawl.py` was not touched |
+| 4 | Browser UI; real API keys | — | NEEDS HUMAN | Step 9 should also confirm the real Gemini bad-key body (CR-23) and one real Anthropic call through `create` + `output_config` (CR-22) |
+| 5 | k6 T1 / T3 | — | NOT RUN | No change to routes, SSE, cap, settings or semaphores |
+
+### Next step
+Run `/validate investigator`, then `/review-code investigator`. Do not commit before both pass.

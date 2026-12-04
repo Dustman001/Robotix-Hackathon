@@ -83,8 +83,9 @@ def enforce_verdict(verdict: Verdict, evidence: list[Evidence]) -> Verdict:
 def filter_evidence(assessment: Assessment, sources: list[Source]) -> tuple[list[Evidence], int]:
     """Keep judgements that take a stance, name a known source and quote it verbatim.
 
-    Verbatim means an exact match after normalisation; the displayed quote is the matching slice
-    of the source, never the model's wording (CR-1).
+    Verbatim means an exact whole-word match after normalisation, at least
+    ``quotes.MIN_EVIDENCE_WORDS`` long; the displayed quote is the source sentence around the
+    match, never the model's wording (CR-1, CR-18).
     """
     by_id = {s.id: s for s in sources}
     kept: list[Evidence] = []
@@ -93,7 +94,7 @@ def filter_evidence(assessment: Assessment, sources: list[Source]) -> tuple[list
         if j.stance == "irrelevant":
             continue
         source = by_id.get(j.source_id)
-        span = quotes.locate_exact(j.quote, source.content) if source is not None else None
+        span = quotes.evidence_span(j.quote, source.content) if source is not None else None
         if source is None or span is None:
             discarded += 1
             continue

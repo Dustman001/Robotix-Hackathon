@@ -1,6 +1,6 @@
 import time
 
-from investigator.quotes import locate, locate_exact, normalize, verify
+from investigator.quotes import evidence_span, locate, locate_exact, normalize, sentence_bounds, verify
 
 ARTICLE = (
     "Introduction\n\nAspirin has been studied for decades.\n\n"
@@ -88,3 +88,43 @@ def test_exact_locate_rejects_typo() -> None:
 
 def test_exact_locate_empty_quote() -> None:
     assert locate_exact("  ", ARTICLE) is None
+
+
+def test_exact_locate_requires_word_boundaries() -> None:
+    # CR-18
+    assert locate_exact("significant", "The effect was insignificant in adults.") is None
+    assert locate_exact("men", "women and children") is None
+    assert locate_exact("insignificant", "The effect was insignificant in adults.") is not None
+
+
+def test_exact_locate_finds_later_whole_word_occurrence() -> None:
+    text = "Insignificant at first; later the result was significant overall."
+    span = locate_exact("significant", text)
+    assert span is not None and text[span[0] : span[1]] == "significant"
+
+
+def test_evidence_span_shows_the_negated_sentence() -> None:
+    src = "The drug was not associated with an increase in mortality. Another sentence."
+    span = evidence_span("associated with an increase in", src)
+    assert span is not None
+    assert src[span[0] : span[1]] == "The drug was not associated with an increase in mortality."
+
+
+def test_evidence_span_requires_min_words() -> None:
+    src = "The drug was not associated with an increase in mortality."
+    assert evidence_span("associated with", src) is None
+    assert evidence_span("not associated with an", src) is not None
+
+
+def test_sentence_bounds_ignores_decimal_points_and_caps_context() -> None:
+    text = "Rates fell 0.5 points in group A. Next one."
+    span = locate_exact("fell 0.5 points", text)
+    assert span is not None
+    lo, hi = sentence_bounds(text, *span)
+    assert text[lo:hi] == "Rates fell 0.5 points in group A."
+    long_text = "w " * 500 + "target phrase here now " + "z " * 500
+    s = locate_exact("target phrase here now", long_text)
+    assert s is not None
+    lo, hi = sentence_bounds(long_text, *s)
+    assert hi - lo <= 2 * 300 + len("target phrase here now")
+    assert "target phrase here now" in long_text[lo:hi]

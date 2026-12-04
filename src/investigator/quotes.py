@@ -5,8 +5,11 @@ is done on a normalised form (Unicode NFKC, unified quotes/dashes, markdown emph
 syntax removed, lower-case, collapsed whitespace) with an index map back to the original
 offsets. For highlighting the model's article quotes, a near-exact fallback (≥ 90 % similarity,
 anchored on the quote's first words) absorbs small extraction differences. Evidence quotes use
-``locate_exact``: a one-word change such as an inserted "not" stays above 90 % similarity, so the
-fuzzy path must never decide whether evidence is verified (CR-1).
+``evidence_span``: an exact match on whole words (a one-word change such as an inserted "not"
+stays above 90 % similarity, so the fuzzy path must never verify evidence — CR-1), at least
+``MIN_EVIDENCE_WORDS`` long, expanded to the whole source sentence so that a quote cut short of a
+negation ("associated with an increase" from "was not associated with an increase") is shown in
+its context (CR-18).
 """
 
 from __future__ import annotations
@@ -18,6 +21,9 @@ import unicodedata
 MIN_FUZZY_CHARS = 12
 FUZZY_RATIO = 0.90
 MAX_ANCHORS = 200
+MIN_EVIDENCE_WORDS = 4
+MAX_CONTEXT_CHARS = 300
+_SENTENCE_END = frozenset(".!?")
 
 _CHAR_MAP = {
     "‘": "'",
@@ -114,16 +120,80 @@ def _anchor_positions(nq: str, nt: str) -> list[int]:
     return positions
 
 
+def _on_word_boundaries(nt: str, start: int, end: int) -> bool:
+    before_ok = start == 0 or not nt[start - 1].isalnum() or not nt[start].isalnum()
+    after_ok = end == len(nt) or not nt[end].isalnum() or not nt[end - 1].isalnum()
+    return before_ok and after_ok
+
+
 def locate_exact(quote: str, text: str) -> tuple[int, int] | None:
-    """Find ``quote`` in ``text`` after normalisation only (no fuzzy matching)."""
+    """Find ``quote`` in ``text`` after normalisation only (no fuzzy matching).
+
+    The match must start and end on word boundaries, so "significant" is not found inside
+    "insignificant" (CR-18).
+    """
     nq, _ = normalize(quote)
     if not nq:
         return None
     nt, index = normalize(text)
-    exact = nt.find(nq)
-    if exact == -1:
+    pos = nt.find(nq)
+    while pos != -1:
+        if _on_word_boundaries(nt, pos, pos + len(nq)):
+            return _to_original(index, pos, pos + len(nq))
+        pos = nt.find(nq, pos + 1)
+    return None
+
+
+def _is_sentence_end(text: str, i: int) -> bool:
+    if text[i] == "\n":
+        return True
+    return text[i] in _SENTENCE_END and (i + 1 == len(text) or text[i + 1].isspace())
+
+
+def sentence_bounds(text: str, start: int, end: int) -> tuple[int, int]:
+    """Widen ``[start, end)`` to the sentence(s) containing it, at most ``MAX_CONTEXT_CHARS`` each way.
+
+    A sentence ends at ``.``, ``!`` or ``?`` followed by whitespace, or at a newline.
+    """
+    lo = start
+    floor = max(0, start - MAX_CONTEXT_CHARS)
+    while lo > floor and not _is_sentence_end(text, lo - 1):
+        lo -= 1
+    if lo == floor and lo > 0 and not _is_sentence_end(text, lo - 1):
+        # No sentence start within reach: begin at the next word.
+        while lo < start and not text[lo].isspace():
+            lo += 1
+    while lo < start and text[lo].isspace():
+        lo += 1
+
+    hi = end
+    if not any(_is_sentence_end(text, i) for i in range(max(start, end - 1), end)):
+        ceiling = min(len(text), end + MAX_CONTEXT_CHARS)
+        while hi < ceiling and not _is_sentence_end(text, hi):
+            hi += 1
+        if hi < len(text) and text[hi] in _SENTENCE_END:
+            hi += 1
+        elif hi == ceiling and hi < len(text):
+            while hi > end and not text[hi - 1].isspace():
+                hi -= 1
+    while hi > end and text[hi - 1].isspace():
+        hi -= 1
+    return lo, hi
+
+
+def evidence_span(quote: str, text: str) -> tuple[int, int] | None:
+    """Return the source span to show for an evidence quote, or ``None`` if it isn't verified.
+
+    Verified means: at least ``MIN_EVIDENCE_WORDS`` words, found exactly (after normalisation) on
+    word boundaries. The returned span covers the whole sentence around the match.
+    """
+    nq, _ = normalize(quote)
+    if len(nq.split()) < MIN_EVIDENCE_WORDS:
         return None
-    return _to_original(index, exact, exact + len(nq))
+    span = locate_exact(quote, text)
+    if span is None:
+        return None
+    return sentence_bounds(text, *span)
 
 
 def locate(quote: str, text: str) -> tuple[int, int] | None:
