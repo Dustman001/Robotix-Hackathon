@@ -135,6 +135,8 @@ def test_dedupe_normalises_urls() -> None:
         "http://[::1]/",
         "javascript:alert(1)",
         "http://singlelabel/",
+        "http://example.com:99999/x",  # CR-2: invalid ports are rejected, never raised
+        "https://example.com:abc/",
     ],
 )
 async def test_url_guard_rejects_private_and_non_http(url: str) -> None:
@@ -154,5 +156,50 @@ async def test_disallowed_results_are_dropped(client: FirecrawlClient) -> None:
     assert [s.url for s in sources] == ["https://ok.org/y"]
 
 
+@respx.mock
+async def test_result_with_malformed_port_dropped_not_raised(client: FirecrawlClient) -> None:
+    # CR-2: one bad result URL must not fail the search (and with it the paper)
+    respx.post(f"{BASE}/v1/search").respond(
+        json={"success": True, "data": [_result("https://x.org:abc/"), _result("https://ok.org/y")]}
+    )
+    sources = await client.search("q", 3)
+    assert [s.url for s in sources] == ["https://ok.org/y"]
+
+
+@respx.mock
+async def test_scrape_malformed_port_returns_none(client: FirecrawlClient) -> None:
+    route = respx.post(f"{BASE}/v1/scrape")
+    assert await client.scrape("http://example.com:99999/supp") is None
+    assert not route.called
+
+
 def test_module_exposes_search_error() -> None:
     assert issubclass(firecrawl.SearchError, Exception)
+
+
+@respx.mock
+async def test_scrape_returns_markdown_source(client: FirecrawlClient) -> None:
+    route = respx.post(f"{BASE}/v1/scrape").respond(
+        json={
+            "success": True,
+            "data": {"markdown": LONG_MD, "metadata": {"statusCode": 200, "title": "Supp"}},
+        }
+    )
+    source = await client.scrape("https://pmc.example.org/supp.pdf")
+    assert source is not None and source.kind == "page" and source.title == "Supp"
+    assert b'"url":"https://pmc.example.org/supp.pdf"' in route.calls[0].request.content.replace(b" ", b"")
+
+
+@respx.mock
+async def test_scrape_disallowed_url_not_called(client: FirecrawlClient) -> None:
+    route = respx.post(f"{BASE}/v1/scrape").respond(json={"success": True, "data": {}})
+    assert await client.scrape("http://localhost:8000/admin") is None
+    assert await client.scrape("https://private.example.org/x") is None
+    assert route.call_count == 0
+
+
+@respx.mock
+async def test_scrape_failure_raises_search_error(client: FirecrawlClient) -> None:
+    respx.post(f"{BASE}/v1/scrape").respond(status_code=503)
+    with pytest.raises(SearchError):
+        await client.scrape("https://pmc.example.org/supp.pdf")

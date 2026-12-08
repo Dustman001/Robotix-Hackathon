@@ -11,13 +11,17 @@ fallback (``fallbacks="default"``) is enabled for Opus/Sonnet 5.x models.
 
 from __future__ import annotations
 
+import base64
 import logging
+from collections.abc import Sequence
+from typing import Any
 
 import anthropic
 import pydantic
 from anthropic.types.beta import BetaTextBlock
 
 from investigator.llm.base import (
+    ImageInput,
     LLMAuthError,
     LLMConfigError,
     LLMError,
@@ -26,6 +30,7 @@ from investigator.llm.base import (
     LLMResponseError,
     LLMTimeoutError,
     T,
+    Usage,
 )
 
 logger = logging.getLogger(__name__)
@@ -41,14 +46,30 @@ class AnthropicLLM:
     def __init__(self, api_key: str, model: str, timeout_s: float) -> None:
         self.model = model
         self._client = anthropic.AsyncAnthropic(api_key=api_key, timeout=timeout_s, max_retries=2)
+        self.usage = Usage()
 
-    async def generate(self, *, system: str, user: str, schema: type[T]) -> T:
+    async def generate(
+        self, *, system: str, user: str, schema: type[T], images: Sequence[ImageInput] = ()
+    ) -> T:
+        content: Any = user
+        if images:
+            content = [
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": image.media_type,
+                        "data": base64.b64encode(image.data).decode("ascii"),
+                    },
+                }
+                for image in images
+            ] + [{"type": "text", "text": user}]
         try:
             resp = await self._client.beta.messages.create(
                 model=self.model,
                 max_tokens=MAX_TOKENS,
                 system=system,
-                messages=[{"role": "user", "content": user}],
+                messages=[{"role": "user", "content": content}],
                 output_config={
                     "format": {"type": "json_schema", "schema": anthropic.transform_schema(schema)}
                 },
@@ -57,7 +78,7 @@ class AnthropicLLM:
             )
         except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as err:
             raise LLMAuthError(
-                PROVIDER, "La clave de Anthropic fue rechazada; revísela en Configuración"
+                PROVIDER, "La clave de Anthropic fue rechazada; revise INVESTIGATOR_ANTHROPIC_API_KEY"
             ) from err
         except anthropic.NotFoundError as err:
             raise LLMConfigError(PROVIDER, f"Anthropic no reconoce el modelo {self.model}") from err
@@ -75,6 +96,8 @@ class AnthropicLLM:
         except anthropic.APIConnectionError as err:
             raise LLMError(PROVIDER, "No se pudo conectar con Anthropic", retryable=True) from err
 
+        usage = getattr(resp, "usage", None)
+        self.usage.add(getattr(usage, "input_tokens", None), getattr(usage, "output_tokens", None))
         if resp.stop_reason == "refusal":
             category = getattr(resp.stop_details, "category", None) if resp.stop_details else None
             logger.warning("anthropic refusal category=%s request_id=%s", category, resp._request_id)
@@ -94,9 +117,6 @@ class AnthropicLLM:
                 resp._request_id,
             )
             raise LLMResponseError(PROVIDER, "Anthropic devolvió datos que no cumplen el esquema") from err
-
-    async def list_models(self) -> list[str]:
-        return [m.id async for m in self._client.models.list()]
 
     async def aclose(self) -> None:
         await self._client.close()

@@ -22,8 +22,55 @@ MIN_FUZZY_CHARS = 12
 FUZZY_RATIO = 0.90
 MAX_ANCHORS = 200
 MIN_EVIDENCE_WORDS = 4
+MIN_UNSPACED_CHARS = 12
 MAX_CONTEXT_CHARS = 300
+ELLIPSIS = "…"
 _SENTENCE_END = frozenset(".!?")
+_FULLWIDTH_END = frozenset("。！？")
+# Scripts written without spaces between words: Thai, Lao, Myanmar, Khmer, kana, CJK (CR-29).
+_UNSPACED_RANGES = (
+    (0x0E00, 0x0EFF),  # Thai, Lao
+    (0x1000, 0x109F),  # Myanmar
+    (0x1780, 0x17FF),  # Khmer
+    (0x3040, 0x30FF),  # Hiragana, Katakana
+    (0x3400, 0x4DBF),  # CJK Extension A
+    (0x4E00, 0x9FFF),  # CJK Unified Ideographs
+    (0xF900, 0xFAFF),  # CJK Compatibility Ideographs
+)
+_UNSPACED_RE = re.compile("[" + "".join(f"{chr(a)}-{chr(b)}" for a, b in _UNSPACED_RANGES) + "]")
+# Abbreviations whose full stop does not end a sentence (lower-cased, without the final dot).
+_ABBREVIATIONS = frozenset(
+    {
+        "al",
+        "e.g",
+        "i.e",
+        "vs",
+        "fig",
+        "figs",
+        "dr",
+        "drs",
+        "mr",
+        "mrs",
+        "ms",
+        "prof",
+        "approx",
+        "cf",
+        "no",
+        "vol",
+        "ref",
+        "refs",
+        "eq",
+        "eqs",
+        "ca",
+        "st",
+        "jr",
+        "sr",
+        "inc",
+        "ltd",
+        "dept",
+    }
+)
+_BLOCK_START_RE = re.compile(r"[ \t]*(?:[#>|*+-]|\d+[.)][ \t])")
 
 _CHAR_MAP = {
     "‘": "'",
@@ -120,9 +167,14 @@ def _anchor_positions(nq: str, nt: str) -> list[int]:
     return positions
 
 
+def _is_word_char(c: str) -> bool:
+    # Characters of unspaced scripts have no word boundaries to respect (CR-29).
+    return c.isalnum() and not _UNSPACED_RE.match(c)
+
+
 def _on_word_boundaries(nt: str, start: int, end: int) -> bool:
-    before_ok = start == 0 or not nt[start - 1].isalnum() or not nt[start].isalnum()
-    after_ok = end == len(nt) or not nt[end].isalnum() or not nt[end - 1].isalnum()
+    before_ok = start == 0 or not _is_word_char(nt[start - 1]) or not _is_word_char(nt[start])
+    after_ok = end == len(nt) or not _is_word_char(nt[end]) or not _is_word_char(nt[end - 1])
     return before_ok and after_ok
 
 
@@ -144,22 +196,59 @@ def locate_exact(quote: str, text: str) -> tuple[int, int] | None:
     return None
 
 
-def _is_sentence_end(text: str, i: int) -> bool:
-    if text[i] == "\n":
+def _is_paragraph_break(text: str, i: int) -> bool:
+    """A newline ends a sentence only before a blank line or a markdown block (CR-28).
+
+    A single newline inside a paragraph is a hard wrap (PDF text, wrapped markdown).
+    """
+    j = i + 1
+    while j < len(text) and text[j] in " \t\r":
+        j += 1
+    if j == len(text) or text[j] == "\n":
         return True
-    return text[i] in _SENTENCE_END and (i + 1 == len(text) or text[i + 1].isspace())
+    return _BLOCK_START_RE.match(text, i + 1) is not None
 
 
-def sentence_bounds(text: str, start: int, end: int) -> tuple[int, int]:
+def _word_before(text: str, i: int) -> str:
+    j = i
+    while j > 0 and (text[j - 1].isalnum() or text[j - 1] == "."):
+        j -= 1
+    return text[j:i].lower()
+
+
+def _is_sentence_end(text: str, i: int) -> bool:
+    ch = text[i]
+    if ch == "\n":
+        return _is_paragraph_break(text, i)
+    if ch in _FULLWIDTH_END:
+        return True
+    if ch not in _SENTENCE_END:
+        return False
+    if i + 1 < len(text) and not text[i + 1].isspace():
+        return False  # "0.5", "e.g.x", "U.S."
+    if ch == "." and _word_before(text, i) in _ABBREVIATIONS:
+        return False  # "et al.", "Fig.", "Dr."
+    j = i + 1
+    while j < len(text) and text[j].isspace() and text[j] != "\n":
+        j += 1
+    # A new sentence doesn't start with a lower-case letter ("... et al. in adults").
+    return j == len(text) or not text[j].islower()
+
+
+def sentence_bounds(text: str, start: int, end: int) -> tuple[int, int, bool, bool]:
     """Widen ``[start, end)`` to the sentence(s) containing it, at most ``MAX_CONTEXT_CHARS`` each way.
 
-    A sentence ends at ``.``, ``!`` or ``?`` followed by whitespace, or at a newline.
+    A sentence ends at ``.``, ``!`` or ``?`` followed by whitespace (not after a known
+    abbreviation, not before a lower-case word), at ``。！？``, or at a paragraph break.
+    Returns ``(lo, hi, cut_left, cut_right)``; the flags say the cap stopped the widening before
+    the sentence boundary, so the caller can mark the shown text as partial.
     """
     lo = start
     floor = max(0, start - MAX_CONTEXT_CHARS)
     while lo > floor and not _is_sentence_end(text, lo - 1):
         lo -= 1
-    if lo == floor and lo > 0 and not _is_sentence_end(text, lo - 1):
+    cut_left = lo == floor and lo > 0 and not _is_sentence_end(text, lo - 1)
+    if cut_left:
         # No sentence start within reach: begin at the next word.
         while lo < start and not text[lo].isspace():
             lo += 1
@@ -167,33 +256,57 @@ def sentence_bounds(text: str, start: int, end: int) -> tuple[int, int]:
         lo += 1
 
     hi = end
+    cut_right = False
     if not any(_is_sentence_end(text, i) for i in range(max(start, end - 1), end)):
         ceiling = min(len(text), end + MAX_CONTEXT_CHARS)
         while hi < ceiling and not _is_sentence_end(text, hi):
             hi += 1
-        if hi < len(text) and text[hi] in _SENTENCE_END:
+        if hi < len(text) and (text[hi] in _SENTENCE_END or text[hi] in _FULLWIDTH_END):
             hi += 1
         elif hi == ceiling and hi < len(text):
+            cut_right = True
             while hi > end and not text[hi - 1].isspace():
                 hi -= 1
     while hi > end and text[hi - 1].isspace():
         hi -= 1
-    return lo, hi
+    return lo, hi, cut_left, cut_right
 
 
-def evidence_span(quote: str, text: str) -> tuple[int, int] | None:
+def _long_enough(nq: str) -> bool:
+    if len(nq.split()) >= MIN_EVIDENCE_WORDS:
+        return True
+    # Unspaced scripts (Chinese, Japanese, Thai...) have no words to count: count characters.
+    return len(_UNSPACED_RE.findall(nq)) >= MIN_UNSPACED_CHARS
+
+
+def evidence_span(quote: str, text: str) -> tuple[int, int, bool, bool] | None:
     """Return the source span to show for an evidence quote, or ``None`` if it isn't verified.
 
-    Verified means: at least ``MIN_EVIDENCE_WORDS`` words, found exactly (after normalisation) on
-    word boundaries. The returned span covers the whole sentence around the match.
+    Verified means: at least ``MIN_EVIDENCE_WORDS`` words (or ``MIN_UNSPACED_CHARS`` characters
+    of an unspaced script), found exactly (after normalisation) on word boundaries. The returned
+    span covers the whole sentence around the match; see ``sentence_bounds`` for the flags.
     """
     nq, _ = normalize(quote)
-    if len(nq.split()) < MIN_EVIDENCE_WORDS:
+    if not _long_enough(nq):
         return None
     span = locate_exact(quote, text)
     if span is None:
         return None
     return sentence_bounds(text, *span)
+
+
+def evidence_display(quote: str, text: str) -> str | None:
+    """The text to show for a verified evidence quote: its source sentence, ``…`` where cut."""
+    span = evidence_span(quote, text)
+    if span is None:
+        return None
+    lo, hi, cut_left, cut_right = span
+    shown = text[lo:hi]
+    if cut_left:
+        shown = f"{ELLIPSIS} {shown}"
+    if cut_right:
+        shown = f"{shown} {ELLIPSIS}"
+    return shown
 
 
 def locate(quote: str, text: str) -> tuple[int, int] | None:

@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+from collections.abc import Sequence
+from typing import Any
 
 import httpx2
 from google import genai
@@ -12,6 +14,7 @@ from google.genai import errors as genai_errors
 from google.genai import types
 
 from investigator.llm.base import (
+    ImageInput,
     LLMAuthError,
     LLMConfigError,
     LLMError,
@@ -19,6 +22,7 @@ from investigator.llm.base import (
     LLMResponseError,
     LLMTimeoutError,
     T,
+    Usage,
 )
 
 logger = logging.getLogger(__name__)
@@ -27,10 +31,19 @@ PROVIDER = "google"
 
 
 def _is_invalid_key(err: genai_errors.ClientError) -> bool:
-    """Google answers a bad API key with 400 INVALID_ARGUMENT / reason API_KEY_INVALID (CR-23)."""
+    """Google answers a bad API key with 400 INVALID_ARGUMENT / reason API_KEY_INVALID (CR-23).
+
+    Only the structured ``error.details[].reason`` counts, not the message text (CR-30).
+    """
     if err.status == "UNAUTHENTICATED":
         return True
-    return err.code == 400 and "API_KEY_INVALID" in str(err.details)
+    if err.code != 400 or not isinstance(err.details, dict):
+        return False
+    error = err.details.get("error")
+    details = error.get("details") if isinstance(error, dict) else None
+    if not isinstance(details, list):
+        return False
+    return any(isinstance(d, dict) and d.get("reason") == "API_KEY_INVALID" for d in details)
 
 
 class GeminiLLM:
@@ -42,19 +55,27 @@ class GeminiLLM:
         self._client = genai.Client(
             api_key=api_key, http_options=types.HttpOptions(timeout=int(timeout_s * 1000))
         )
+        self.usage = Usage()
 
-    async def generate(self, *, system: str, user: str, schema: type[T]) -> T:
+    async def generate(
+        self, *, system: str, user: str, schema: type[T], images: Sequence[ImageInput] = ()
+    ) -> T:
         try:
-            return await self._generate_once(system=system, user=user, schema=schema)
+            return await self._generate_once(system=system, user=user, schema=schema, images=images)
         except LLMError as err:
             if not err.retryable:
                 raise
             delay = self._retry_delay_s + random.uniform(0, 2)  # noqa: S311 - jitter
             logger.warning("gemini transient error; retrying once in %.1fs", delay)
             await asyncio.sleep(delay)
-            return await self._generate_once(system=system, user=user, schema=schema)
+            return await self._generate_once(system=system, user=user, schema=schema, images=images)
 
-    async def _generate_once(self, *, system: str, user: str, schema: type[T]) -> T:
+    async def _generate_once(
+        self, *, system: str, user: str, schema: type[T], images: Sequence[ImageInput]
+    ) -> T:
+        contents: Any = user
+        if images:
+            contents = [types.Part.from_bytes(data=i.data, mime_type=i.media_type) for i in images] + [user]
         config = types.GenerateContentConfig(
             system_instruction=system,
             response_mime_type="application/json",
@@ -62,12 +83,12 @@ class GeminiLLM:
         )
         try:
             resp = await self._client.aio.models.generate_content(
-                model=self.model, contents=user, config=config
+                model=self.model, contents=contents, config=config
             )
         except genai_errors.ClientError as err:
             if err.code in (401, 403) or _is_invalid_key(err):
                 raise LLMAuthError(
-                    PROVIDER, "La clave de Google fue rechazada; revísela en Configuración"
+                    PROVIDER, "La clave de Google fue rechazada; revise INVESTIGATOR_GOOGLE_API_KEY"
                 ) from err
             if err.code == 404:
                 raise LLMConfigError(PROVIDER, f"Google no reconoce el modelo {self.model}") from err
@@ -96,6 +117,10 @@ class GeminiLLM:
                 PROVIDER, "Google devolvió una respuesta que no se pudo interpretar"
             ) from err
 
+        meta = getattr(resp, "usage_metadata", None)
+        self.usage.add(
+            getattr(meta, "prompt_token_count", None), getattr(meta, "candidates_token_count", None)
+        )
         parsed = resp.parsed
         if parsed is None:
             raise LLMResponseError(PROVIDER, "Google no devolvió datos estructurados")
@@ -105,13 +130,6 @@ class GeminiLLM:
             return schema.model_validate(parsed)
         except ValueError as err:
             raise LLMResponseError(PROVIDER, "Google devolvió datos que no cumplen el esquema") from err
-
-    async def list_models(self) -> list[str]:
-        names: list[str] = []
-        async for m in await self._client.aio.models.list():
-            if m.name and "generateContent" in (m.supported_actions or []):
-                names.append(m.name.removeprefix("models/"))
-        return sorted(names)
 
     async def aclose(self) -> None:
         await self._client.aio.aclose()

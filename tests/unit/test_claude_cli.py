@@ -7,6 +7,7 @@ import pytest
 from pydantic import BaseModel
 
 from investigator.llm.base import (
+    ImageInput,
     LLMAuthError,
     LLMConfigError,
     LLMRateLimitError,
@@ -81,6 +82,19 @@ async def test_rate_limit_retried_once_then_raises(log_file: Path, monkeypatch: 
     assert len(_calls(log_file)) == 2
 
 
+async def test_usage_limit_is_provider_level_and_not_retried(
+    log_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from investigator.llm.base import PROVIDER_LEVEL_ERRORS, LLMUsageLimitError
+
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "usage_limit")
+    with pytest.raises(LLMUsageLimitError) as exc:
+        await _client().generate(system="s", user="u", schema=Answer)
+    assert isinstance(exc.value, PROVIDER_LEVEL_ERRORS) and not exc.value.retryable
+    assert "usage limit" in exc.value.user_message
+    assert len(_calls(log_file)) == 1
+
+
 async def test_rate_limit_once_then_succeeds(log_file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "rate_limit_once")
     assert (await _client().generate(system="s", user="u", schema=Answer)).ok
@@ -117,3 +131,51 @@ async def test_non_json_output_maps_to_response_error(
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "nonjson")
     with pytest.raises(LLMResponseError):
         await _client().generate(system="s", user="u", schema=Answer)
+
+
+PNG = b"\x89PNG\r\n\x1a\nfake"
+
+
+async def test_images_use_stream_json_and_stdin(log_file: Path) -> None:
+    await _client().generate(
+        system="SYS", user="look", schema=Answer, images=[ImageInput(PNG), ImageInput(PNG)]
+    )
+    call = _calls(log_file)[0]
+    argv = call["argv"]
+    assert isinstance(argv, list)
+    assert call["stream"] is True and call["images"] == 2 and call["stdin_len"] == len("look")
+    assert argv[argv.index("--input-format") + 1] == "stream-json"
+    assert argv[argv.index("--output-format") + 1] == "stream-json"
+    assert "--verbose" in argv
+    assert argv[argv.index("--tools") + 1] == ""
+    assert all(len(a) < 1000 for a in argv)  # images travel on stdin, never argv
+
+
+async def test_stream_json_result_parsed(log_file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_OUTPUT", '{"ok": false}')
+    result = await _client().generate(system="s", user="u", schema=Answer, images=[ImageInput(PNG)])
+    assert result == Answer(ok=False)
+
+
+async def test_stream_json_error_mapped(log_file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "no_credential")
+    with pytest.raises(LLMAuthError):
+        await _client().generate(system="s", user="u", schema=Answer, images=[ImageInput(PNG)])
+
+
+async def test_text_call_args_unchanged(log_file: Path) -> None:
+    await _client().generate(system="SYS", user="hello", schema=Answer)
+    call = _calls(log_file)[0]
+    assert call["stream"] is False
+    assert "--input-format" not in call["argv"]  # type: ignore[operator]
+    assert "--verbose" not in call["argv"]  # type: ignore[operator]
+
+
+async def test_usage_accumulates(log_file: Path) -> None:
+    client = _client()
+    await client.generate(system="s", user="u", schema=Answer)
+    await client.generate(system="s", user="u", schema=Answer, images=[ImageInput(PNG)])
+    assert client.usage.calls == 2
+    assert client.usage.tokens_reported is True
+    assert client.usage.input_tokens == 2 * 103
+    assert client.usage.output_tokens == 14

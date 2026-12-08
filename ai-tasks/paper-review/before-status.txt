@@ -1,0 +1,12 @@
+ M .gitignore
+ M ai-tasks/investigator/code-review-report.md
+ M ai-tasks/investigator/execution-report.md
+ M ai-tasks/investigator/validation-report.md
+ M spec.md
+ M src/investigator/graph.py
+ M src/investigator/llm/gemini_client.py
+ M src/investigator/quotes.py
+ M tests/integration/test_e2e_live.py
+ M tests/unit/test_api_adapters.py
+ M tests/unit/test_quotes.py
+?? ai-tasks/paper-review/

@@ -49,6 +49,7 @@ async def url_allowed(url: str) -> bool:
     """SSRF guard: http(s) only, a real public hostname that doesn't resolve to a private address."""
     try:
         parts = urlsplit(url)
+        port = parts.port  # raises ValueError for "x.org:abc" or ":99999" (CR-2)
     except ValueError:
         return False
     if parts.scheme not in ("http", "https") or not parts.hostname:
@@ -63,7 +64,7 @@ async def url_allowed(url: str) -> bool:
         pass
     try:
         addresses = await asyncio.wait_for(
-            resolve_host(host, parts.port or (443 if parts.scheme == "https" else 80)), timeout=DNS_TIMEOUT_S
+            resolve_host(host, port or (443 if parts.scheme == "https" else 80)), timeout=DNS_TIMEOUT_S
         )
     except (OSError, TimeoutError):
         return False
@@ -129,6 +130,25 @@ class FirecrawlClient:
             if source is not None:
                 sources.append(source)
         return sources
+
+    async def scrape(self, url: str) -> Source | None:
+        """Scrape one URL as markdown. ``None`` when the URL is not allowed (SSRF guard) or empty.
+
+        Raises ``SearchError`` when Firecrawl fails; the caller records the source as unavailable.
+        """
+        if not await url_allowed(url):
+            logger.info("scrape skipped: disallowed url host=%s", urlsplit(url).hostname)
+            return None
+        payload = {"url": url, "formats": ["markdown"], "onlyMainContent": True}
+        body = await self._post_with_retry("/v1/scrape", payload)
+        data = body.get("data")
+        if not body.get("success") or not isinstance(data, dict):
+            raise SearchError("Firecrawl could not scrape the page")
+        item = {**data, "url": url}
+        metadata = data.get("metadata") or {}
+        if isinstance(metadata, dict) and not item.get("title"):
+            item["title"] = metadata.get("title") or url
+        return await self._to_source(item)
 
     async def _post_with_retry(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         for attempt in (1, 2):

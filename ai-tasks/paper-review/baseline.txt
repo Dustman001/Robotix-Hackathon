@@ -1,0 +1,6 @@
+Baseline 2026-12-07 @ 8830a84 + uncommitted fix round 5
+ruff check: exit 0
+ruff format --check: exit 0
+mypy: exit 0 (21 files)
+pytest -q: 170 passed, 5 deselected, 0 failed
+warnings: none

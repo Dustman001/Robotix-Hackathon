@@ -7,28 +7,36 @@ Verified on 2026-12-02 (see ai-tasks/prime/prime-report.md → LLM access):
   keychain, so a subscription login fails with "Not logged in".
 * The prompt goes on stdin (Windows caps argv at ~32k chars); the system prompt stays short.
 * ``--json-schema`` returns the parsed object in ``structured_output``.
+* Images (rendered PDF pages) go on stdin as one stream-json user message with base64 image
+  blocks; ``--input-format stream-json`` requires ``--output-format stream-json`` (verified
+  2026-12-07), so the result is the last ``{"type": "result"}`` line. Tools stay disabled.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import random
 import shutil
 import time
+from collections.abc import Sequence
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
 from investigator.llm.base import (
+    ImageInput,
     LLMAuthError,
     LLMConfigError,
     LLMError,
     LLMRateLimitError,
     LLMResponseError,
     LLMTimeoutError,
+    LLMUsageLimitError,
     T,
+    Usage,
 )
 
 logger = logging.getLogger(__name__)
@@ -40,7 +48,14 @@ class _Probe(BaseModel):
     ok: bool
 
 
-def build_args(command: list[str], *, system: str, model: str, schema: dict[str, Any]) -> list[str]:
+def build_args(
+    command: list[str], *, system: str, model: str, schema: dict[str, Any], stream: bool = False
+) -> list[str]:
+    output = (
+        ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+        if stream
+        else ["--output-format", "json"]
+    )
     return [
         *command,
         "-p",
@@ -54,8 +69,7 @@ def build_args(command: list[str], *, system: str, model: str, schema: dict[str,
         "--model",
         model,
         "--no-session-persistence",
-        "--output-format",
-        "json",
+        *output,
         "--json-schema",
         json.dumps(schema, separators=(",", ":")),
     ]
@@ -76,6 +90,7 @@ class ClaudeCliClient:
         self.model = model
         self._timeout_s = timeout_s
         self._retry_delay_s = retry_delay_s
+        self.usage = Usage()
 
     def _resolved_command(self) -> list[str]:
         head = self._command[0]
@@ -84,20 +99,30 @@ class ClaudeCliClient:
             raise LLMConfigError(PROVIDER, "claude no está instalado o no está en el PATH")
         return [resolved, *self._command[1:]]
 
-    async def generate(self, *, system: str, user: str, schema: type[T]) -> T:
+    async def generate(
+        self, *, system: str, user: str, schema: type[T], images: Sequence[ImageInput] = ()
+    ) -> T:
         try:
-            return await self._generate_once(system=system, user=user, schema=schema)
+            return await self._generate_once(system=system, user=user, schema=schema, images=images)
         except LLMRateLimitError:
             # Only rate limit / overloaded is retried (plan: Failure design, headless row).
             delay = self._retry_delay_s + random.uniform(0, 3)  # noqa: S311 - jitter, not crypto
             logger.warning("claude-cli rate limited; retrying once in %.1fs", delay)
             await asyncio.sleep(delay)
-            return await self._generate_once(system=system, user=user, schema=schema)
+            return await self._generate_once(system=system, user=user, schema=schema, images=images)
 
-    async def _generate_once(self, *, system: str, user: str, schema: type[T]) -> T:
+    async def _generate_once(
+        self, *, system: str, user: str, schema: type[T], images: Sequence[ImageInput]
+    ) -> T:
+        stream = bool(images)
         args = build_args(
-            self._resolved_command(), system=system, model=self.model, schema=schema.model_json_schema()
+            self._resolved_command(),
+            system=system,
+            model=self.model,
+            schema=schema.model_json_schema(),
+            stream=stream,
         )
+        payload = stream_message(user, images) if stream else user.encode("utf-8")
         started = time.monotonic()
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -109,9 +134,7 @@ class ClaudeCliClient:
         except FileNotFoundError as err:
             raise LLMConfigError(PROVIDER, "claude no está instalado o no está en el PATH") from err
         try:
-            stdout, _stderr = await asyncio.wait_for(
-                proc.communicate(user.encode("utf-8")), timeout=self._timeout_s
-            )
+            stdout, _stderr = await asyncio.wait_for(proc.communicate(payload), timeout=self._timeout_s)
         except TimeoutError as err:
             proc.kill()
             await proc.wait()
@@ -121,16 +144,17 @@ class ClaudeCliClient:
             await proc.wait()
             raise
         duration = time.monotonic() - started
-        return self._parse(stdout, proc.returncode, schema, duration)
-
-    def _parse(self, stdout: bytes, returncode: int | None, schema: type[T], duration: float) -> T:
-        try:
-            data = json.loads(stdout.decode("utf-8", errors="replace"))
-        except json.JSONDecodeError as err:
-            logger.warning("claude-cli returned non-JSON output exit=%s duration=%.1fs", returncode, duration)
-            raise LLMResponseError(PROVIDER, "Claude Code devolvió una respuesta no válida") from err
-        if not isinstance(data, dict):
+        text = stdout.decode("utf-8", errors="replace")
+        data = _result_from_stream(text) if stream else _result_from_json(text)
+        if data is None:
+            logger.warning(
+                "claude-cli returned non-JSON output exit=%s duration=%.1fs", proc.returncode, duration
+            )
             raise LLMResponseError(PROVIDER, "Claude Code devolvió una respuesta no válida")
+        return self._parse(data, proc.returncode, schema, duration)
+
+    def _parse(self, data: dict[str, Any], returncode: int | None, schema: type[T], duration: float) -> T:
+        self._record_usage(data)
 
         if data.get("is_error"):
             api_error = data.get("api_error")
@@ -146,7 +170,12 @@ class ClaudeCliClient:
                 raise LLMAuthError(
                     PROVIDER,
                     "Claude Code no ha iniciado sesión: ejecute 'claude' y use /login, "
-                    "o configure una clave de API en Configuración",
+                    "o configure INVESTIGATOR_<PROVEEDOR>_API_KEY y _MODEL",
+                )
+            if api_error == "usage_limit_reached":  # not retried: it lasts until the limit resets
+                raise LLMUsageLimitError(
+                    PROVIDER,
+                    "Claude Code usage limit reached; try again after it resets or configure an API key",
                 )
             if status in (429, 529):
                 raise LLMRateLimitError(PROVIDER, "Claude Code está limitado por uso; inténtelo más tarde")
@@ -160,6 +189,17 @@ class ClaudeCliClient:
         except ValidationError as err:
             raise LLMResponseError(PROVIDER, "Claude Code devolvió datos que no cumplen el esquema") from err
 
+    def _record_usage(self, data: dict[str, Any]) -> None:
+        usage = data.get("usage")
+        if not isinstance(usage, dict):
+            self.usage.add(None, None)
+            return
+        inputs = sum(
+            int(usage.get(k) or 0)
+            for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+        )
+        self.usage.add(inputs, int(usage.get("output_tokens") or 0))
+
     async def probe(self) -> bool:
         """Tiny real call to confirm the CLI is installed and logged in."""
         result = await self.generate(
@@ -169,3 +209,45 @@ class ClaudeCliClient:
 
     async def aclose(self) -> None:
         return None
+
+
+def stream_message(user: str, images: Sequence[ImageInput]) -> bytes:
+    """One stream-json user message: the images first, then the text."""
+    content: list[dict[str, Any]] = [
+        {
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": image.media_type,
+                "data": base64.b64encode(image.data).decode("ascii"),
+            },
+        }
+        for image in images
+    ]
+    content.append({"type": "text", "text": user})
+    message = {"type": "user", "message": {"role": "user", "content": content}}
+    return (json.dumps(message) + "\n").encode("utf-8")
+
+
+def _result_from_json(text: str) -> dict[str, Any] | None:
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _result_from_stream(text: str) -> dict[str, Any] | None:
+    """The last ``{"type": "result"}`` line of a stream-json transcript."""
+    result: dict[str, Any] | None = None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(item, dict) and item.get("type") == "result":
+            result = item
+    return result

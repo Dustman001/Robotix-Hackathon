@@ -1,6 +1,16 @@
 import time
 
-from investigator.quotes import evidence_span, locate, locate_exact, normalize, sentence_bounds, verify
+import pytest
+
+from investigator.quotes import (
+    evidence_display,
+    evidence_span,
+    locate,
+    locate_exact,
+    normalize,
+    sentence_bounds,
+    verify,
+)
 
 ARTICLE = (
     "Introduction\n\nAspirin has been studied for decades.\n\n"
@@ -120,11 +130,84 @@ def test_sentence_bounds_ignores_decimal_points_and_caps_context() -> None:
     text = "Rates fell 0.5 points in group A. Next one."
     span = locate_exact("fell 0.5 points", text)
     assert span is not None
-    lo, hi = sentence_bounds(text, *span)
+    lo, hi, cut_left, cut_right = sentence_bounds(text, *span)
     assert text[lo:hi] == "Rates fell 0.5 points in group A."
+    assert not cut_left and not cut_right
     long_text = "w " * 500 + "target phrase here now " + "z " * 500
     s = locate_exact("target phrase here now", long_text)
     assert s is not None
-    lo, hi = sentence_bounds(long_text, *s)
+    lo, hi, cut_left, cut_right = sentence_bounds(long_text, *s)
+    assert cut_left and cut_right
     assert hi - lo <= 2 * 300 + len("target phrase here now")
     assert "target phrase here now" in long_text[lo:hi]
+
+
+@pytest.mark.parametrize(
+    ("source", "quote", "shown"),
+    [
+        (
+            "The drug was not\nassociated with an increase in mortality.",
+            "associated with an increase in",
+            "The drug was not\nassociated with an increase in mortality.",
+        ),
+        (
+            "Treatment was not effective, as reported by Smith et al. in adults with diabetes.",
+            "in adults with diabetes",
+            "Treatment was not effective, as reported by Smith et al. in adults with diabetes.",
+        ),
+        (
+            "Results are in Fig. 2, which shows the drug does not work in humans. Next.",
+            "the drug does not work",
+            "Results are in Fig. 2, which shows the drug does not work in humans.",
+        ),
+        (
+            "As Dr. Smith noted, the vaccine did not reduce infections. Next.",
+            "the vaccine did not reduce",
+            "As Dr. Smith noted, the vaccine did not reduce infections.",
+        ),
+        (
+            "Background text here.\n\nThe trial found no benefit in older adults",
+            "no benefit in older adults",
+            "The trial found no benefit in older adults",
+        ),
+        (
+            "- first item of the list\n- the drug reduced risk a lot\n",
+            "the drug reduced risk",
+            "- the drug reduced risk a lot",
+        ),
+    ],
+    ids=["hard-wrap", "et-al", "fig", "dr", "paragraph", "list-item"],
+)
+def test_evidence_display_keeps_the_whole_sentence(source: str, quote: str, shown: str) -> None:
+    """A hard wrap or an abbreviation must not split off an earlier negation (CR-28)."""
+    assert evidence_display(quote, source) == shown
+
+
+def test_evidence_display_marks_capped_context() -> None:
+    """When the cap cuts a long sentence, the shown text says so with an ellipsis (CR-28)."""
+    source = "The study was not " + "very " * 80 + "associated with any increase in deaths."
+    shown = evidence_display("associated with any increase", source)
+    assert shown is not None
+    assert shown.startswith("… ")
+    assert shown.removeprefix("… ") in source
+    assert shown.endswith("associated with any increase in deaths.")
+
+
+@pytest.mark.parametrize(
+    ("quote", "ok"),
+    [
+        ("该药物显著降低了死亡风险", True),
+        ("药物显著降低", False),
+        ("ยานี้ลดความเสี่ยงการเสียชีวิต", True),
+    ],
+    ids=["chinese-12-chars", "chinese-too-short", "thai"],
+)
+def test_evidence_in_unspaced_scripts_counts_characters(quote: str, ok: bool) -> None:
+    """Chinese, Japanese and Thai have no spaces between words (CR-29)."""
+    source = "研究表明该药物显著降低了死亡风险。其他内容。 ยานี้ลดความเสี่ยงการเสียชีวิตได้อย่างมาก"
+    assert (evidence_span(quote, source) is not None) is ok
+
+
+def test_evidence_display_ends_at_fullwidth_stop() -> None:
+    source = "研究表明该药物显著降低了死亡风险。其他内容在这里。"
+    assert evidence_display("该药物显著降低了死亡风险", source) == "研究表明该药物显著降低了死亡风险。"

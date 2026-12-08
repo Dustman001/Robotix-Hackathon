@@ -1,8 +1,8 @@
 # Validation Report: investigator
 
-**Generated**: 2026-12-03 23:40 (-04:00) — re-run after `/execute` Fix round 4 (code-review CR-18, CR-22, CR-23, user-selected follow-ups); previous runs 2026-12-03 21:50 (Fix round 3), 20:40 (Fix round 2), 2026-12-02 23:45
+**Generated**: 2026-12-04 01:00 (-04:00) — re-run after `/execute` Fix round 5 (code-review CR-28, CR-29, CR-30, user-selected follow-ups); previous runs 2026-12-03 23:40 (Fix round 4), 21:50, 20:40, 2026-12-02 23:45
 **Validated against**: `ai-tasks/investigator/plan.md` (version 3)
-**Base**: none — no `develop`/`main`/`master` (`base-ref.sh` exit 2), compared against an empty tree as in earlier runs; branch `feature/investigator`, HEAD `dee995e` (Fix rounds 1–3, committed after review APPROVED) + uncommitted Fix round 4 changes
+**Base**: none — no `develop`/`main`/`master` (`base-ref.sh` exit 2), compared against an empty tree as in earlier runs; branch `feature/investigator`, HEAD `8830a84` (Fix round 4, committed after review APPROVED) + uncommitted Fix round 5 changes
 **Baseline**: `baseline.txt` — greenfield, no pre-existing warnings, failures or environment gaps
 **Overall Status**: PASS
 
@@ -17,7 +17,7 @@ Skills applied: python, claude-api (plan's Language skills line).
 | Edge cases | 18 | 0 | 0 | 0 | 18 |
 | Validation commands | 6 (L1, L2, L4 steps 1–7, L5 k6 carried over) | 1 (L3: 4/5 — `test_live_search_returns_sources` failed on the DuckDuckGo environment gap; E2E passed) | 0 | 2 (L4 steps 8–9, NEEDS HUMAN) | 9 |
 
-Deviations open: 0 CRITICAL, 0 MAJOR, 3 MINOR (VD-6, VD-12, VD-14), 14 JUSTIFIED (new this run: VD-18, VD-19; VD-15 and VD-17 extended) · VD-10 REGRESSED as an environment gap (not counted; see Validation commands)
+Deviations open: 0 CRITICAL, 0 MAJOR, 3 MINOR (VD-6, VD-12, VD-14), 15 JUSTIFIED (new this run: VD-20; VD-15 and VD-17 extended again) · VD-10 STILL REGRESSED as an environment gap (not counted)
 
 ## File reconciliation
 
@@ -50,7 +50,7 @@ Out-of-scope check: nothing in the diff implements an Out-of-scope item (no auth
 
 ## Task compliance
 
-Fix round 4 (this run) changed Tasks 4, 6 and 9 files: `git diff --name-status HEAD` = `README.md`, `ai-tasks/investigator/execution-report.md`, `src/investigator/{graph,quotes}.py`, `src/investigator/llm/{anthropic,gemini}_client.py`, `tests/unit/test_{api_adapters,graph,quotes}.py` — exactly the execution report's Fix round 4 list (nothing claimed but unchanged; nothing changed but unclaimed). Their tests ran within the Level 2 run (156 passed). Every task VALIDATE command was run in the first validation (2026-12-02). Fix round 3 changed only Task 6 files (the three SDK adapters) and their tests (`test_api_adapters.py` → 25 passed, `test_graph.py` → 19 passed, within the Level 2 run of 141); its file list matches the execution report exactly (`anthropic_client.py`, `openai_client.py`, `gemini_client.py`, `tests/unit/test_api_adapters.py`, `tests/unit/test_graph.py`). In the previous re-run (Fix round 2) the tasks whose files changed (4, 6, 9, 14) were rerun: `test_quotes.py` → 13 passed, `test_api_adapters.py` → 18 passed, `test_graph.py` → 18 passed (all within the Level 2 run, 134 passed), integration → 5 passed; the full suite covers the rest. File reconciliation for this round matches the execution report's Fix round 2 file list exactly (nothing claimed but unchanged; nothing changed but unclaimed).
+Fix round 5 (this run) changed Task 4 and Task 6 files plus the live E2E test: `git status --porcelain` = `ai-tasks/investigator/execution-report.md`, `src/investigator/{graph,quotes}.py`, `src/investigator/llm/gemini_client.py`, `tests/integration/test_e2e_live.py`, `tests/unit/test_{api_adapters,quotes}.py`; no untracked files — exactly the execution report's Fix round 5 list. Their tests ran within Level 2 (170 passed) and Level 3. Earlier: Fix round 4 changed Tasks 4, 6 and 9 files: `git diff --name-status HEAD` = `README.md`, `ai-tasks/investigator/execution-report.md`, `src/investigator/{graph,quotes}.py`, `src/investigator/llm/{anthropic,gemini}_client.py`, `tests/unit/test_{api_adapters,graph,quotes}.py` — exactly the execution report's Fix round 4 list (nothing claimed but unchanged; nothing changed but unclaimed).
 
 | # | Task | Status | Evidence (GOTCHA line) | Task VALIDATE → result |
 |---|---|---|---|---|
@@ -110,7 +110,7 @@ No stubs or placeholders: `grep -rn "TODO\|NotImplemented" src` → none.
 |---|---|---|---|---|
 | AC-1 | Findings with claim/section/verbatim quote, offsets, `quote_located` | `graph.py` extract node, `quotes.py` | `test_happy_path_events_in_order`, `test_unlocated_quote_flagged`; E2E `test_e2e_live` (spans re-verified against the article) | MET — on-screen highlight: NEEDS HUMAN (L4 step 8) |
 | AC-2 | Firecrawl-only search; evidence fields incl. kind/truncation | `firecrawl.py`, `llm/claude_cli.py:47` (`--tools ""`) | `test_search_returns_page_sources_with_markdown`, `test_blocked_page_falls_back_to_snippet`; E2E | MET |
-| AC-3 | Evidence quotes verified; verdict guard | `graph.py:71` (`enforce_verdict`), `graph.py:83-111` (`filter_evidence` → `quotes.evidence_span`, `quotes.py:184`: ≥ 4 words, exact whole-word match after normalisation (`quotes.py:123-150`), displayed quote = the whole source sentence (`sentence_bounds`, `quotes.py:153`)) | `test_evidence_with_unverifiable_quote_discarded`, `test_negated_near_copy_evidence_discarded`, `test_evidence_quote_length_and_word_boundaries[4 cases]`, `test_truncated_quote_is_shown_with_its_whole_sentence`, `test_displayed_evidence_quote_is_source_text`, `test_supported_without_verified_support_downgraded`; E2E asserts every evidence quote is a literal substring of its source (passed this run) | MET (CR-1 fixed round 2; CR-18 substring gap fixed round 4) |
+| AC-3 | Evidence quotes verified; verdict guard | `graph.py:71` (`enforce_verdict`), `graph.py:83-111` (`filter_evidence` → `quotes.evidence_display`, `quotes.py:298`: ≥ 4 words or ≥ 12 unspaced-script characters (`_long_enough`, `:275`), exact whole-word match after normalisation (`:170-189`), displayed as the whole source sentence — paragraph breaks, abbreviations and lower-case continuations handled (`:199-272`) — with `…` where the 300-char cap cut it) | `test_evidence_with_unverifiable_quote_discarded`, `test_negated_near_copy_evidence_discarded`, `test_evidence_quote_length_and_word_boundaries[4]`, `test_truncated_quote_is_shown_with_its_whole_sentence`, `test_evidence_display_keeps_the_whole_sentence[6]`, `test_evidence_display_marks_capped_context`, `test_evidence_in_unspaced_scripts_counts_characters[3]`, `test_evidence_display_ends_at_fullwidth_stop`; E2E asserts every evidence quote (minus `…` markers) is a literal substring of its source (passed this run) | MET (CR-1, CR-18, CR-28, CR-29 fixed) |
 | AC-4 | SSE live + `Last-Event-ID` resume | `analyses.py` `subscribe`, `app.py:215` | `test_events_stream_full_run`, `test_events_resume_with_last_event_id`, `test_subscribe_replays_after_last_seq_without_gaps_or_duplicates`; E2E | MET |
 | AC-5 | Save/replace/delete keys, never returned or logged | `provider_settings.py:137`, `app.py` config routes | `test_public_view_masks_keys`, `test_config_put_then_get_masks_key`; L4 step 7 (this run) | MET |
 | AC-6 | "Probar" lists models (15 s), marks valid / error | `llm/factory.py:16`, `app.py` `/test` | `test_config_test_success_marks_valid_and_returns_models`, `test_config_test_invalid_key_returns_error_not_valid` (SDK-shaped fakes) | MET — real keys: NEEDS HUMAN (L4 step 9) |
@@ -130,7 +130,7 @@ All covering tests named in the plan exist and pass (Level 2 run, 141 passed).
 | EC-1 no findings | `test_no_findings_completes_with_zero` | MET |
 | EC-2 cap findings | `test_findings_capped_at_max_and_flagged` | MET |
 | EC-3 quote not in article | `test_unlocated_quote_flagged`, `test_paraphrase_rejected` | MET |
-| EC-4 evidence quote not in source | `test_evidence_with_unverifiable_quote_discarded`, `test_negated_near_copy_evidence_discarded`, `test_exact_locate_rejects_negated_near_copy`, `test_exact_locate_rejects_typo`, `test_exact_locate_requires_word_boundaries`, `test_evidence_span_requires_min_words`, `test_evidence_quote_length_and_word_boundaries` | MET |
+| EC-4 evidence quote not in source | `test_evidence_with_unverifiable_quote_discarded`, `test_negated_near_copy_evidence_discarded`, `test_exact_locate_rejects_negated_near_copy`, `test_exact_locate_rejects_typo`, `test_exact_locate_requires_word_boundaries`, `test_evidence_span_requires_min_words`, `test_evidence_quote_length_and_word_boundaries`, `test_evidence_in_unspaced_scripts_counts_characters[chinese-too-short]` | MET |
 | EC-5 Firecrawl error / no results | `test_search_error_marks_only_that_finding`, `test_raises_search_error_after_second_failure` | MET |
 | EC-6 blocked / near-empty page | `test_blocked_page_falls_back_to_snippet`, `test_short_markdown_falls_back_to_snippet` | MET |
 | EC-7 CLI missing / not logged in | `test_no_credential_maps_to_auth_error`, `test_missing_binary_maps_to_config_error`, `test_provider_auth_error_marks_failed_with_message` | MET |
@@ -153,9 +153,9 @@ Test strategy: unit tests under `tests/unit`, integration under `tests/integrati
 | Level | Command | Exit | Result | Notes |
 |---|---|---|---|---|
 | 1 Syntax & style | `uv run ruff check . && uv run ruff format --check . && uv run mypy` | 0 | PASS | all checks passed; 46 files formatted; mypy strict: 0 issues in 21 files |
-| 2 Unit tests | `uv run pytest -q -p no:cacheprovider` | 0 | 156 / 0 / 0 (5 integration deselected) | 33.7 s; +15 test cases from Fix round 4 |
-| 3 Integration | `uv run pytest -m integration tests/integration -q -p no:cacheprovider` | 1 | 4 passed / 1 failed | `test_e2e_live` (real app → LangGraph → `claude` CLI → Firecrawl; evidence quotes asserted verbatim, ≥ 1 verified under the stricter CR-18 rule) and the 3 live CLI tests PASSED. `test_live_search_returns_sources` FAILED: Firecrawl returned `[]` with 13 "Blocked by anti-bot measures" log lines; re-run alone a minute later: failed again, 15 more block lines. Environment gap (DuckDuckGo), not code: `firecrawl.py` is unchanged since the 5/5 runs at 2026-12-03 20:4x and 21:4x. VD-10 REGRESSED (environment); permanent fix SearXNG + a skip-on-block in the test (code-review CR-16) |
-| 4 Manual 1, 4–7 | curl against `uv run investigator` (fresh `INVESTIGATOR_DATA_DIR`; re-run 2026-12-03 23:3x, same results) | — | PASS | 1: `listening on 127.0.0.1:8765 provider=claude-cli`; 4: cross-origin POST 403; 4b: `Sec-Fetch-Site: cross-site` PUT 403; 5: foreign Host 400; 6: empty 422 "El texto del artículo está vacío."; 6b: 200,001 chars 422 "supera el límite de 200,000"; 7: `sk-…abcd`, active openai; full key 0× in `GET /api/config`, `/config` page and log; DELETE → active claude-cli; socket bound to 127.0.0.1 only |
+| 2 Unit tests | `uv run pytest -q -p no:cacheprovider` | 0 | 170 / 0 / 0 (5 integration deselected) | 34.6 s; +14 test cases from Fix round 5. `test_large_text_is_fast` (timing, CR-5) passed this run; it failed once in 5 runs during `/execute` — it exercises `quotes.locate`, unchanged this round |
+| 3 Integration | `uv run pytest -m integration tests/integration -q -p no:cacheprovider` | 1 | 4 passed / 1 failed | `test_e2e_live` (real app → LangGraph → `claude` CLI → Firecrawl; evidence quotes asserted verbatim from their sources, ≥ 1 verified) and the 3 live CLI tests PASSED. `test_live_search_returns_sources` FAILED: Firecrawl returned `[]`, 15 "Blocked by anti-bot measures" log lines — DuckDuckGo environment gap, `firecrawl.py` unchanged since its 5/5 runs; VD-10 (environment) |
+| 4 Manual 1, 4–7 | curl against `uv run investigator` (fresh `INVESTIGATOR_DATA_DIR`; re-run 2026-12-04 00:5x) | — | PASS | 1: `listening on 127.0.0.1:8765 provider=claude-cli`; 4: cross-origin POST 403; 4b: `Sec-Fetch-Site: cross-site` PUT 403; 5: foreign Host 400; 6: empty 422; 7: `sk-…abcd`, active openai; full key 0× in API/page/log; DELETE → active claude-cli. 6b (oversize 422) not repeated this run — unchanged code, passed 23:3x |
 | 4 Manual 2–3 | POST sample article + SSE stream | — | PASS (via L3 E2E this run) | not repeated by curl: the E2E in this run drives the same flow over HTTP/SSE and asserted event order, verdicts and quote verification. Fix round 1 curl run (23:25, current code, real Firecrawl): 2 findings, `analysis_done` with `search_warning: null` |
 | 4 Manual 8 | Browser UI | — | NEEDS HUMAN | `uv run investigator` → open http://127.0.0.1:8765, paste `tests/fixtures/sample_article.md`, Analizar: cards appear live, located quotes highlighted in the article, click a card scrolls to its highlight, Spanish labels, "solo fragmento" on snippet evidence, reload mid-run resumes without duplicate cards. Also check the final status line shows the yellow search warning when no finding gets a source (EC-18) |
 | 4 Manual 9 | Real API keys | — | NEEDS HUMAN | Configuración → per provider: paste key → Probar (models listed) → choose model → Guardar → run an analysis (label shows provider · model); a wrong key → "clave inválida" |
@@ -168,7 +168,7 @@ Tracked files changed by builds and restored: none
 
 ## Performance tests
 
-**Carried over** (user's choice, asked again for Fix round 4 on 2026-12-03: "Carry over"): Fix round 4 changed evidence matching, the Anthropic request form and Gemini error mapping — none of the routes, SSE, registry cap, settings store or semaphores T1/T3 measure. Fix rounds 2–3 were also carried over. Results below are from 2026-12-02 23:4x.
+**Carried over** (user's choice, asked again for Fix round 5 on 2026-12-04: "Carry over"): Fix round 5 changed evidence matching/display and Gemini error mapping — none of the routes, SSE, registry cap, settings store or semaphores T1/T3 measure. Fix rounds 2–4 were also carried over. Results below are from 2026-12-02 23:4x.
 
 **Build**: Python (no Release/Debug distinction); uvicorn single worker · **Artifacts**: `ai-tasks/investigator/load/` (`smoke.js` copy, `t1-summary.json`, `t1-proc.txt`, `t3_concurrency.py`, `stub_claude.py/.cmd`) · **Baseline**: not baselined — greenfield, no base build exists
 
@@ -304,10 +304,10 @@ Note: from Docker on this machine `--network host` does not reach a Windows proc
 ### VD-15. Evidence quotes matched exactly, not with the plan's 90 % fallback
 - **Severity**: JUSTIFIED
 - **Planned**: Quote matching row (`plan.md:274`) and Task 4 (`plan.md:513-521`): normalise, then exact substring, with a ≥ 0.90 `SequenceMatcher` fallback, used for both article quotes and evidence
-- **Actual**: evidence uses `quotes.evidence_span` (`quotes.py:184`) in `filter_evidence` (`graph.py:97`): exact match after normalisation on word boundaries (`quotes.py:123-150`), at least 4 words, displayed as the whole source sentence (`sentence_bounds`, `quotes.py:153`, ≤ 300 chars context each side); the fuzzy `locate` remains for article highlighting (`graph.py:122`). Fix round 4 added the word-boundary, minimum-length and sentence-display rules (code-review CR-18)
+- **Actual**: evidence uses `quotes.evidence_span` (`quotes.py:184`) in `filter_evidence` (`graph.py:97`): exact match after normalisation on word boundaries (`quotes.py:123-150`), at least 4 words, displayed as the whole source sentence (`sentence_bounds`, `quotes.py:153`, ≤ 300 chars context each side); the fuzzy `locate` remains for article highlighting (`graph.py:122`). Fix round 4 added the word-boundary, minimum-length and sentence-display rules (code-review CR-18); Fix round 5 made sentence detection skip hard wraps, abbreviations and lower-case continuations, marks capped context with `…`, and counts characters for unspaced scripts (`quotes.py:170-305`; CR-28, CR-29)
 - **Reason**: code-review CR-18 proved a bare substring match let truncated ("associated with an increase" from "was not associated …"), sub-word ("significant" in "insignificant") and one-word quotes count as verified; code-review CR-1 proved the 0.90 fallback accepts a negated near-copy ("… was not associated …") as verified evidence and displayed the model's wording, contradicting AC-3/EC-4
 - **Impact**: stricter — a model quote with a typo is now discarded as evidence instead of accepted; the E2E still produced ≥ 1 verified evidence item
-- **Recommendation**: PLAN UPDATE NEEDED (Quote matching row + Task 4 + AC-3: "evidence: exact whole-word match after normalisation, ≥ 4 words; display the whole source sentence; fuzzy only for highlighting")
+- **Recommendation**: PLAN UPDATE NEEDED (Quote matching row + Task 4 + AC-3: "evidence: exact whole-word match after normalisation, ≥ 4 words (≥ 12 characters for unspaced scripts); display the whole source sentence, `…` where capped; fuzzy only for highlighting")
 
 ### VD-16. Gemini transport errors mapped; `httpx2` pinned directly
 - **Severity**: JUSTIFIED
@@ -320,7 +320,7 @@ Note: from Docker on this machine `--network host` does not reach a Windows proc
 ### VD-17. Unparseable structured output mapped to `LLMResponseError` in every SDK adapter; Gemini 408/APIError/HTTPError retryable
 - **Severity**: JUSTIFIED
 - **Planned**: Failure and concurrency rows (`plan.md:360-362`) list the SDK error classes to map (Gemini: 401/403 → auth) (auth, rate limit, timeout, status, connection; Gemini `ClientError`/`ServerError`); nothing for a 200 response whose content fails schema validation
-- **Actual**: `except ValueError` → `LLMResponseError` after the SDK handlers (`llm/anthropic_client.py:69`, `llm/openai_client.py:54`, `llm/gemini_client.py:84`); Gemini 408 retryable, other `APIError` and `httpx2.HTTPError` → retryable `LLMError`; Fix round 4: Gemini 400 `API_KEY_INVALID` / `UNAUTHENTICATED` → `LLMAuthError` (`_is_invalid_key`, `llm/gemini_client.py:29,68`; code-review CR-23; `test_gemini_invalid_key_400_is_auth_error`, `test_gemini_other_400_is_not_auth_error`). The Anthropic `ValueError` handler was replaced by VD-18's explicit validation
+- **Actual**: `except ValueError` → `LLMResponseError` after the SDK handlers (`llm/anthropic_client.py:69`, `llm/openai_client.py:54`, `llm/gemini_client.py:84`); Gemini 408 retryable, other `APIError` and `httpx2.HTTPError` → retryable `LLMError`; Fix round 4: Gemini 400 `API_KEY_INVALID` (Fix round 5: structured `error.details[].reason` only — CR-30, `test_gemini_other_400_is_not_auth_error[reason-only-in-message]`) / `UNAUTHENTICATED` (`test_gemini_unauthenticated_is_auth_error`) → `LLMAuthError` (`_is_invalid_key`, `llm/gemini_client.py:29,68`; code-review CR-23; `test_gemini_invalid_key_400_is_auth_error`, `test_gemini_other_400_is_not_auth_error`). The Anthropic `ValueError` handler was replaced by VD-18's explicit validation
 - **Reason**: code-review CR-17 proved `parse()` raises pydantic `ValidationError` (and Gemini `JSONDecodeError` on a non-JSON 200) inside the SDK, bypassing the planned mapping and failing the whole analysis, against AC-9
 - **Impact**: a truncated/malformed response now fails only its finding (`test_unparseable_output_on_one_call_is_finding_error`)
 - **Recommendation**: PLAN UPDATE NEEDED (add "unparseable structured output → `LLMResponseError`" to the three SDK rows; Gemini 408/other `APIError` retryable)
@@ -341,18 +341,28 @@ Note: from Docker on this machine `--network host` does not reach a Windows proc
 - **Impact**: none on coverage of the requirements
 - **Recommendation**: ACCEPTABLE
 
+### VD-20. Existing tests updated for Fix round 5
+- **Severity**: JUSTIFIED
+- **Planned**: tests unchanged unless the plan changes the behaviour
+- **Actual**: `test_quotes.py::test_sentence_bounds_ignores_decimal_points_and_caps_context` unpacks the new `(lo, hi, cut_left, cut_right)` tuple and additionally asserts the cut flags (stronger); `test_api_adapters.py::test_gemini_other_400_is_not_auth_error` parametrised to 3 bodies (original kept as `plain`); `tests/integration/test_e2e_live.py:118-120` strips the `…` cap markers before asserting the shown quote is a substring of the source
+- **Reason**: CR-28 changed `sentence_bounds`'s return shape and added the `…` marker; CR-30 needed the message-only case
+- **Impact**: none on coverage of the requirements; no assertion loosened beyond removing the marker the change adds
+- **Recommendation**: ACCEPTABLE
+
 ## Changes since previous validation
 
 | Id | Previous deviation | Status | Evidence |
 |---|---|---|---|
 | VD-1–VD-9 | JUSTIFIED / MINOR items | STILL OPEN (unchanged, non-blocking) | as above |
-| VD-10 | Level 3 Firecrawl live test failing (DuckDuckGo anti-bot) | REGRESSED — environment, not code | `test_live_search_returns_sources` failed in this run's Level 3 and again alone a minute later (13 + 15 block lines in the Firecrawl log); it passed 5/5 at 20:4x and 21:4x with `firecrawl.py` unchanged since. Recorded under Environment gaps, not counted as a code deviation; permanent fix: SearXNG for Firecrawl + skip-on-block in the test (code-review CR-16)
+| VD-10 | Level 3 Firecrawl live test failing (DuckDuckGo anti-bot) | STILL REGRESSED — environment, not code | failed again this run (15 block lines); `firecrawl.py` unchanged since its 5/5 runs. Not counted as a code deviation; permanent fix: SearXNG for Firecrawl + skip-on-block in the test (code-review CR-16)
 | VD-11 | Blocked search engine reported as "no sources found" | FIXED | `graph.py:39`, `graph.py:266-285`, `static/app.js:272-274`; tests `test_no_sources_for_any_finding_warns_search_may_be_blocked`, `test_search_warning_absent_when_any_finding_has_sources`, `test_search_warning_absent_when_no_findings`; plan v3 EC-18; live check in execution-report Fix round 1 |
 | VD-12, VD-13 | k6 network note; T1 setup | STILL OPEN (MINOR / JUSTIFIED) | as above |
 | VD-14 | Plan contract line for `analysis_done` | STILL OPEN (MINOR) | as above |
 | VD-15, VD-16 | Evidence exact match; Gemini transport mapping (Fix round 2) | STILL OPEN (JUSTIFIED, plan update pending) | as above |
 | VD-15, VD-17 | Evidence matching; adapter error mapping | STILL OPEN (JUSTIFIED), extended by Fix round 4 (CR-18, CR-23) | above |
-| VD-18, VD-19 | — | NEW (JUSTIFIED) | above — from code-review CR-22 fix and the tests it and CR-18 changed |
+| VD-18, VD-19 | Anthropic `create`; Fix round 4 test updates | STILL OPEN (JUSTIFIED) | unchanged this round |
+| VD-15, VD-17 | Evidence matching; adapter error mapping | STILL OPEN (JUSTIFIED), extended by Fix round 5 (CR-28, CR-29, CR-30) | above |
+| VD-20 | — | NEW (JUSTIFIED) | above |
 
 ## Conclusion
 

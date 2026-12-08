@@ -1,0 +1,161 @@
+{% extends "_base.html" %}
+{% macro cites(items) %}
+{% if items %}
+<ul class="cites">
+{% for c in items %}
+  <li>{% if c.href %}<a href="{{ c.href }}">{{ c.label }}</a>{% else %}{{ c.label }}{% endif %} <span class="muted">({{ c.kind | replace("_", " ") }})</span>{% if c.stance != "neutral" %} <span class="stance">{{ c.stance }}</span>{% endif %}
+  {% if c.quote %}<blockquote>{{ c.quote }}</blockquote>{% endif %}</li>
+{% endfor %}
+</ul>
+{% endif %}
+{% endmacro %}
+{% block title %}{{ d.paper_id }} — review dossier{% endblock %}
+{% block header %}<a href="../index.html">← Collection</a>{% endblock %}
+{% block content %}
+<h1>{{ d.title }}</h1>
+<div class="meta">Paper ID <code>{{ d.paper_id }}</code>{% if d.pdf_href %} · <a href="{{ d.pdf_href }}">paper.pdf</a>{% endif %} · {{ d.llm_calls }} LLM calls · {{ "%.0f" | format(d.duration_s) }} s</div>
+
+{% if d.status == "failed" %}
+<div class="errbox"><strong>Review failed{% if d.failed_stage %} at stage “{{ d.failed_stage }}”{% endif %}:</strong> {{ d.error }}</div>
+{% endif %}
+{% for w in d.warnings %}<div class="warn">{{ w }}</div>{% endfor %}
+
+<h2 id="summary">{{ sections[0] }}</h2>
+<div class="card">{{ d.summary or "No summary (the review did not complete)." }}
+<div class="meta">{{ d.summary_words }} words</div></div>
+{% if d.corrections %}
+<h3>Published corrections (read first)</h3>
+<ul>
+{% for c in d.corrections %}<li><strong>{{ c.source_file }}</strong>{% if c.page > 0 %} p. {{ c.page }}{% endif %}: {{ c.change }}</li>{% endfor %}
+</ul>
+{% endif %}
+
+<h2 id="claims">{{ sections[1] }}</h2>
+{% if d.claims %}
+<ol>
+{% for c in d.claims %}
+  <li><strong>{{ c.id }}</strong> — {{ c.text }} <span class="muted">({{ c.section }}, p. {{ c.page }})</span>
+  {% if c.citation %}{{ cites([c.citation]) }}{% else %}<div class="muted">Quote could not be located in the paper.</div>{% endif %}</li>
+{% endfor %}
+</ol>
+{% else %}<p class="muted">No claims extracted.</p>{% endif %}
+
+<h2 id="evidence">{{ sections[2] }}</h2>
+{% for v in d.verdicts %}
+<div class="card">
+  <strong>{{ v.claim_id }}</strong> <span class="badge {{ verdict_class(v.verdict) }}">{{ v.verdict }}</span>
+  {% if v.enforcement_note %}<div class="meta">{{ v.enforcement_note }}</div>{% endif %}
+  <p>{{ v.rationale }}</p>
+  {% if v.error %}<div class="errbox">{{ v.error }}</div>{% endif %}
+  {% set ext = v.citations | selectattr("kind", "equalto", "external") | list %}
+  {% set internal = v.citations | rejectattr("kind", "equalto", "external") | list %}
+  {% if ext %}<h4>External evidence</h4>{{ cites(ext) }}{% endif %}
+  {% if internal %}<h4>Paper and data</h4>{{ cites(internal) }}{% endif %}
+  {% if v.dropped_citations %}<div class="meta">{{ v.dropped_citations }} citation(s) dropped because their location could not be verified.</div>{% endif %}
+</div>
+{% else %}<p class="muted">No claims were assessed.</p>{% endfor %}
+
+<h3>External sources</h3>
+<p class="meta">A claim is “Supported” only when an independent source (not the paper, its copies or its authors' data) confirms it.</p>
+{% if d.external_queries %}<div class="meta">Searches: {% for q in d.external_queries %}<code>{{ q }}</code>{% if not loop.last %} · {% endif %}{% endfor %}</div>{% endif %}
+{% if d.external %}
+<table>
+<tr><th>Id</th><th>Source</th><th>Status</th><th>Used for</th></tr>
+{% for x in d.external %}
+<tr><td><code>{{ x.id }}</code></td>
+<td>{% if x.origin == "web" and x.url | web_href %}<a href="{{ x.url | web_href }}">{{ x.title or x.url }}</a>{% else %}{{ x.title or x.rel }}{% endif %}<div class="muted">{{ x.origin }}{% if x.kind == "snippet" %} · search snippet{% endif %}{% if x.query and x.status != "unavailable" %} · query: {{ x.query }}{% endif %}</div></td>
+<td><span class="badge {{ x.status }}">{{ x.status | replace("_", " ") }}</span>{% if x.note %}<div class="muted">{{ x.note }}</div>{% endif %}</td>
+<td>{{ (x.claim_ids + x.check_ids) | join(", ") or ("all claims" if x.origin == "local" else "—") }}</td></tr>
+{% endfor %}
+</table>
+{% else %}<p class="muted">No external sources were found or supplied.</p>{% endif %}
+
+<h2 id="data-code">{{ sections[3] }}</h2>
+<h3>Files</h3>
+<table>
+<tr><th>File</th><th>Role / kind</th><th>Status</th><th>Note</th></tr>
+{% for f in d.files %}
+<tr><td>{% if f.href %}<a href="{{ f.href }}">{{ f.rel }}</a>{% else %}{{ f.rel }}{% endif %}</td>
+<td>{{ f.role }}{% if f.role == "data" %} · {{ kind_labels[f.kind] }}{% endif %}{% if f.material_type %}<div class="muted">{{ f.material_type }}</div>{% endif %}</td>
+<td><span class="badge {{ f.status }}">{{ f.status | replace("_", " ") }}</span></td><td>{{ f.note }}</td></tr>
+{% endfor %}
+</table>
+
+<h3>Data checks (computed by code)</h3>
+{% if d.checks %}
+<table>
+<tr><th>Check</th><th>Location</th><th>Reported</th><th>Computed</th><th>Status</th></tr>
+{% for r in d.checks %}
+<tr><td><code>{{ r.spec.id }}</code> {{ r.spec.description }}{% if r.data_kind == "extract" %}<div class="muted">recomputation from the paper's own numbers</div>{% endif %}</td>
+<td>{{ r.file_rel }}{% if r.sheet %} · {{ r.sheet }}{% endif %}{% if r.range_ref %} · {{ r.range_ref }}{% endif %}</td>
+<td>{% if r.spec.has_reported_value %}{{ r.spec.reported_text or r.spec.reported_value }}{% if r.spec.reported_page > 0 %} (p. {{ r.spec.reported_page }}){% endif %}{% else %}—{% endif %}</td>
+<td>{% if r.computed is not none %}{{ "%.6g" | format(r.computed) }}{% else %}—{% endif %}</td>
+<td><span class="badge {{ r.status }}">{{ r.status }}</span><div class="muted">{{ r.reason }}</div></td></tr>
+{% endfor %}
+</table>
+{% if d.checks_dropped %}<p class="meta">{{ d.checks_dropped }} proposed check(s) not run (limit reached).</p>{% endif %}
+{% else %}<p class="muted">No data checks were run.</p>{% endif %}
+
+<h3>Figures (vision model)</h3>
+{% if d.figures %}
+<div class="figs">
+{% for f in d.figures %}
+<div class="card">
+  <a href="{{ f.image }}"><img src="{{ f.image }}" alt="PDF page {{ f.page }}"></a>
+  <div><strong>p. {{ f.page }}</strong> — {{ f.labels | join(", ") }} <code>{{ f.id }}</code></div>
+  {% if f.observation %}
+  <div>{{ f.observation.shows }}</div>
+  <div class="meta">Consistent with text: {{ f.observation.consistent_with_text }}{% if f.observation.values %} · values: {{ f.observation.values | join("; ") }}{% endif %}</div>
+  {% if f.observation.issue %}<div class="warn">{{ f.observation.issue }}</div>{% endif %}
+  {% else %}<div class="errbox">Could not be read: {{ f.error }}</div>{% endif %}
+</div>
+{% endfor %}
+</div>
+{% else %}<p class="muted">No figure pages were found or read.</p>{% endif %}
+
+<h3>Code (read, never run)</h3>
+{% if d.code %}
+<ul>
+{% for c in d.code %}<li>{% if c.citation %}{% if c.citation.href %}<a href="{{ c.citation.href }}">{{ c.citation.label }}</a>{% else %}{{ c.citation.label }}{% endif %}{% else %}{{ c.note.file }} lines {{ c.note.line_start }}–{{ c.note.line_end }} <span class="muted">(location not verified)</span>{% endif %}
+ — matches methods: {{ c.note.matches_methods }}. {{ c.note.note }}</li>{% endfor %}
+</ul>
+{% else %}<p class="muted">No code supplied.</p>{% endif %}
+
+<h3>Could not be run or retrieved</h3>
+<ul>
+{% for f in d.files if f.status in ("not_run", "not_read") %}<li>{{ f.rel }} — {{ f.note }}</li>{% endfor %}
+{% for w in d.web if w.status != "ok" %}<li>{{ w.title or w.url }} ({{ w.purpose }}) — {{ w.status | replace("_", " ") }}{% if w.note %}: {{ w.note }}{% endif %}</li>{% endfor %}
+</ul>
+
+<h3>Web context (not used as the basis of any verdict)</h3>
+{% set ok_web = d.web | selectattr("status", "equalto", "ok") | list %}
+{% if ok_web %}
+<ul>{% for w in ok_web %}<li><code>{{ w.id }}</code> {% if w.url | web_href %}<a href="{{ w.url | web_href }}">{{ w.title }}</a>{% else %}{{ w.title }}{% endif %} <span class="muted">({{ w.purpose }})</span></li>{% endfor %}</ul>
+{% else %}<p class="muted">No web sources retrieved.</p>{% endif %}
+
+<h2 id="gaps">{{ sections[4] }}</h2>
+<h3>Problems</h3>
+{% for p in d.problems %}
+<div class="card">{{ p.description }}{{ cites(p.citations) }}
+{% if not p.citations %}<div class="meta">Location not verified{% if p.dropped_citations %} ({{ p.dropped_citations }} citation(s) dropped){% endif %}.</div>{% endif %}</div>
+{% else %}<p class="muted">No problems documented.</p>{% endfor %}
+<h3>Missing information</h3>
+{% if d.missing_information %}<ul>{% for m in d.missing_information %}<li>{{ m }}</li>{% endfor %}</ul>
+{% else %}<p class="muted">None noted.</p>{% endif %}
+
+<h2 id="questions">{{ sections[5] }}</h2>
+{% if d.questions %}<ol>{% for q in d.questions %}<li>{{ q }}</li>{% endfor %}</ol>
+{% else %}<p class="muted">None.</p>{% endif %}
+<h3 id="suggested-corrections">Suggested corrections</h3>
+{% if d.suggested_corrections %}
+{% for s in d.suggested_corrections %}
+<div class="card"><code>{{ s.check_id }}</code> The paper reports <strong>{{ s.paper_value }}</strong>; an independent source gives <strong>{{ s.suggested_value }}</strong>. {{ s.explanation }}{{ cites(s.citations) }}</div>
+{% endfor %}
+{% else %}<p class="muted">None (a correction is suggested only when a data check did not match and an independent source states the correct value).</p>{% endif %}
+
+<h2 id="recommendation">{{ sections[6] }}</h2>
+{% if d.recommendation %}
+<div class="card"><span class="badge {{ verdict_class(d.recommendation) }}">{{ d.recommendation }}</span>
+ Confidence: <strong>{{ d.confidence }}</strong> — {{ d.confidence_reason }}</div>
+{% else %}<p class="muted">No recommendation (the review did not complete).</p>{% endif %}
+{% endblock %}

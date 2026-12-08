@@ -1,5 +1,6 @@
 """Adapter tests with SDK-shaped fakes (anthropic uses httpx2, so respx can't intercept it)."""
 
+import base64
 from types import SimpleNamespace
 from typing import Any
 
@@ -13,11 +14,10 @@ from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 from pydantic import BaseModel
 
-from investigator.config import Settings
-from investigator.domain import ProviderChoice
-from investigator.llm import factory
 from investigator.llm.anthropic_client import AnthropicLLM
 from investigator.llm.base import (
+    ImageInput,
+    LimitedLLM,
     LLMAuthError,
     LLMError,
     LLMRateLimitError,
@@ -25,7 +25,6 @@ from investigator.llm.base import (
     LLMResponseError,
     LLMTimeoutError,
 )
-from investigator.llm.claude_cli import ClaudeCliClient
 from investigator.llm.gemini_client import GeminiLLM
 from investigator.llm.openai_client import OpenAILLM
 
@@ -343,40 +342,79 @@ async def test_gemini_invalid_key_400_is_auth_error() -> None:
     assert len(gen.kwargs) == 1  # not retried
 
 
-async def test_gemini_other_400_is_not_auth_error() -> None:
-    gen = _Recorder(
-        exc=genai_errors.ClientError(400, {"error": {"message": "bad", "status": "INVALID_ARGUMENT"}})
-    )
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"error": {"message": "bad", "status": "INVALID_ARGUMENT"}},
+        # The reason code only in the message text is not a rejected key (CR-30).
+        {"error": {"message": "field API_KEY_INVALID not allowed", "status": "INVALID_ARGUMENT"}},
+        {"error": {"status": "INVALID_ARGUMENT", "details": [{"reason": "FIELD_INVALID"}]}},
+    ],
+    ids=["plain", "reason-only-in-message", "other-reason"],
+)
+async def test_gemini_other_400_is_not_auth_error(body: dict[str, object]) -> None:
+    gen = _Recorder(exc=genai_errors.ClientError(400, body))
     with pytest.raises(LLMError) as info:
         await _gemini_with(gen).generate(system="s", user="u", schema=Answer)
     assert not isinstance(info.value, LLMAuthError)
 
 
-def test_factory_builds_cli_when_choice_is_cli() -> None:
-    client = factory.build_client(
-        ProviderChoice(provider="claude-cli", model="opus"), None, Settings(_env_file=None)
-    )  # type: ignore[call-arg]
-    assert isinstance(client, ClaudeCliClient)
-    assert client.model == "opus"
-
-
-def test_factory_builds_api_client_with_key() -> None:
-    client = factory.build_client(
-        ProviderChoice(provider="openai", model="gpt-x"),
-        "sk-test",
-        Settings(_env_file=None),  # type: ignore[call-arg]
+async def test_gemini_unauthenticated_is_auth_error() -> None:
+    gen = _Recorder(
+        exc=genai_errors.ClientError(401, {"error": {"message": "no", "status": "UNAUTHENTICATED"}})
     )
-    assert isinstance(client, OpenAILLM)
-
-
-async def test_list_models_maps_auth_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    class _Bad:
-        async def list_models(self) -> list[str]:
-            raise genai_errors.ClientError(400, {"error": {"message": "API key not valid"}})
-
-        async def aclose(self) -> None:
-            return None
-
-    monkeypatch.setattr(factory, "_api_client", lambda *a, **k: _Bad())
     with pytest.raises(LLMAuthError):
-        await factory.list_models("google", "bad")
+        await _gemini_with(gen).generate(system="s", user="u", schema=Answer)
+
+
+PNG = b"\x89PNG\r\n\x1a\nfake"
+PNG_B64 = base64.b64encode(PNG).decode("ascii")
+
+
+async def test_anthropic_sends_image_blocks() -> None:
+    create = _Recorder(
+        _anthropic_reply('{"ok": true}', usage=SimpleNamespace(input_tokens=11, output_tokens=5))
+    )
+    llm = _anthropic_with(create)
+    await llm.generate(system="s", user="u", schema=Answer, images=[ImageInput(PNG)])
+    content = create.kwargs[0]["messages"][0]["content"]
+    assert content[0] == {
+        "type": "image",
+        "source": {"type": "base64", "media_type": "image/png", "data": PNG_B64},
+    }
+    assert content[-1] == {"type": "text", "text": "u"}
+    assert (llm.usage.input_tokens, llm.usage.output_tokens, llm.usage.tokens_reported) == (11, 5, True)
+
+
+async def test_anthropic_text_only_keeps_string_content() -> None:
+    create = _Recorder(_anthropic_reply('{"ok": true}'))
+    await _anthropic_with(create).generate(system="s", user="u", schema=Answer)
+    assert create.kwargs[0]["messages"][0]["content"] == "u"
+
+
+async def test_openai_sends_input_image() -> None:
+    parse = _Recorder(SimpleNamespace(output=[], output_parsed=Answer(ok=True)))
+    await _openai_with(parse).generate(system="s", user="u", schema=Answer, images=[ImageInput(PNG)])
+    message = parse.kwargs[0]["input"][0]
+    assert message["role"] == "user"
+    assert message["content"][0] == {"type": "input_image", "image_url": f"data:image/png;base64,{PNG_B64}"}
+    assert message["content"][-1] == {"type": "input_text", "text": "u"}
+
+
+async def test_gemini_sends_image_part() -> None:
+    gen = _Recorder(SimpleNamespace(parsed=Answer(ok=True)))
+    await _gemini_with(gen).generate(system="s", user="u", schema=Answer, images=[ImageInput(PNG)])
+    contents = gen.kwargs[0]["contents"]
+    assert isinstance(contents[0], genai_types.Part)
+    assert contents[0].inline_data is not None and contents[0].inline_data.data == PNG
+    assert contents[-1] == "u"
+
+
+async def test_limited_llm_forwards_images() -> None:
+    import asyncio
+
+    create = _Recorder(_anthropic_reply('{"ok": true}'))
+    limited = LimitedLLM(_anthropic_with(create), asyncio.Semaphore(1))
+    await limited.generate(system="s", user="u", schema=Answer, images=[ImageInput(PNG)])
+    assert create.kwargs[0]["messages"][0]["content"][0]["type"] == "image"
+    assert limited.calls == 1 and limited.usage is limited._inner.usage

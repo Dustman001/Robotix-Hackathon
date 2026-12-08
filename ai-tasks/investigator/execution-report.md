@@ -379,3 +379,84 @@ Run `/validate investigator`, then `/review-code investigator`. Do not commit be
 
 ### Next step
 Run `/validate investigator`, then `/review-code investigator`. Do not commit before both pass.
+
+## Fix round 5
+
+**Generated**: 2026-12-04 00:40 (-04:00)
+**Mode**: Fix (round 5) — optional follow-ups from the APPROVED review; the user chose the scope **CR-28, CR-29, CR-30** when asked at the start of this run
+**Branch**: `feature/investigator` @ `8830a84` + uncommitted changes
+**Baseline**: `8830a84` — clean tree, 156 unit passed (from the review at that HEAD)
+**Status**: COMPLETE
+**Not in scope (still open)**: CR-3–CR-16, CR-19–CR-21, CR-24–CR-27
+
+### CR-28 — the sentence display dropped an earlier negation at a line break or abbreviation — FIXED
+- **Change** in `src/investigator/quotes.py`:
+  - A newline ends a sentence only before a blank line or the start of a markdown block such as a list item, heading, quote or table (`_is_paragraph_break`, `:199`; `_BLOCK_START_RE`, `:73`). A single newline is treated as a hard wrap.
+  - A `.` is not a sentence end:
+    - after a known abbreviation: "et al.", "Fig.", "Dr.", "e.g.", "vs." and others (`_ABBREVIATIONS`, `:42`; `_word_before`, `:212`);
+    - before a lower-case word (`_is_sentence_end`, `:219`).
+  - `sentence_bounds` (`:238`) now also returns `cut_left` and `cut_right`.
+  - New `evidence_display` (`:298`) prefixes or suffixes `…` where the 300-character cap cut the sentence.
+  - `filter_evidence` uses it (`src/investigator/graph.py:97`).
+- **Evidence**: reproduced the reviewer's inputs before fixing, then re-ran a probe after:
+
+  | Input | Displayed after the fix |
+  |---|---|
+  | `"The drug was not\nassociated with …"` | the whole sentence, including "not" |
+  | `"… by Smith et al. in adults with diabetes."` | the whole sentence |
+  | `"Fig. 2"`, `"Dr. Smith"` | the sentence is not split |
+  | negation 400 characters earlier | `"… very … associated with any increase in deaths."` |
+
+- **Tests**:
+  - `test_quotes.py::test_evidence_display_keeps_the_whole_sentence`, with cases hard-wrap, et-al, fig, dr, paragraph and list-item.
+  - `test_quotes.py::test_evidence_display_marks_capped_context`.
+
+### CR-29 — evidence from unspaced scripts (Chinese, Japanese, Thai) was always rejected — FIXED
+- **Change** in `quotes.py`:
+  - A quote counts as long enough with 4 or more whitespace-separated words, or with 12 or more characters of an unspaced script (`_long_enough`, `:275`; `MIN_UNSPACED_CHARS`, `:25`; `_UNSPACED_RE`, `:40`).
+  - Characters of those scripts don't take part in word-boundary checks (`_is_word_char`, `:170`).
+  - `。`, `！` and `？` end a sentence (`_FULLWIDTH_END`, `:29`).
+- **Tests**:
+  - `test_quotes.py::test_evidence_in_unspaced_scripts_counts_characters`, with cases chinese-12-chars (accepted), chinese-too-short (rejected) and thai (accepted).
+  - `::test_evidence_display_ends_at_fullwidth_stop`.
+
+### CR-30 — the Gemini bad-key check matched the reason code anywhere in the error text — FIXED
+- **Change**: `_is_invalid_key` (`src/investigator/llm/gemini_client.py:29-42`) now reads only the structured `error.details[].reason == "API_KEY_INVALID"`. The `UNAUTHENTICATED` status check is unchanged.
+- **Tests**:
+  - `test_api_adapters.py::test_gemini_other_400_is_not_auth_error`, parametrised with cases plain, reason-only-in-message and other-reason.
+  - New `::test_gemini_unauthenticated_is_auth_error`.
+  - The existing `test_gemini_invalid_key_400_is_auth_error` still passes.
+
+### Existing tests changed
+- `test_quotes.py::test_sentence_bounds_ignores_decimal_points_and_caps_context`: unpacks the new 4-tuple. It now also asserts no cut flags for a whole sentence and both flags when the context is capped. That's stronger, not weaker.
+- `test_api_adapters.py::test_gemini_other_400_is_not_auth_error`: the single case became 3 parametrised cases. The original body is kept as `plain`.
+- `tests/integration/test_e2e_live.py`: the "evidence quote appears in its source" assertion now strips the `…` cap markers (CR-28) before checking it is a substring of the source. The check is otherwise unchanged.
+
+### Files (this round)
+- Modified:
+  - `src/investigator/quotes.py`
+  - `src/investigator/graph.py`
+  - `src/investigator/llm/gemini_client.py`
+  - `tests/unit/test_quotes.py`
+  - `tests/unit/test_api_adapters.py`
+  - `tests/integration/test_e2e_live.py`
+- No new dependencies.
+- No README change: its description, "palabras completas, al menos cuatro … la frase completa", still holds for spaced scripts. The character rule for unspaced scripts and the `…` marker are implementation detail.
+
+### Deviations (this round)
+| # | Planned | Actual | Reason | Recommendation |
+|---|---|---|---|---|
+| 1 | Quote-matching row / AC-3 (extended by VD-15) | Sentence detection with abbreviations and paragraph breaks; `…` marks capped context; character minimum for unspaced scripts (`quotes.py:199-305`) | CR-28, CR-29 | PLAN UPDATE NEEDED (extends VD-15) |
+| 2 | Gemini auth mapping (extended by VD-17) | Structured reason only (`gemini_client.py:29-42`) | CR-30 | ACCEPTABLE |
+
+### Validation commands (full re-run)
+| Level | Command | Exit | Result | Notes |
+|---|---|---|---|---|
+| 1 | `uv run python -m compileall -q src/investigator`; `uv run ruff check .`; `uv run ruff format --check .`; `uv run mypy` | 0 | PASS | 46 files formatted; mypy strict reports 0 issues in 21 files |
+| 2 | `uv run pytest -q -p no:cacheprovider` | 0 | 170 / 0 / 0 | Was 156; 14 new test cases. One of 5 runs had `test_large_text_is_fast` fail on timing. That test exercises `quotes.verify`/`locate`, which this round didn't change, and 5 isolated runs took 0.28–0.47 s against a 0.5 s budget. This is the known CR-5 flake, pre-existing |
+| 3 | `uv run pytest -m integration tests/integration -q -p no:cacheprovider` | 1 | 4 passed / 1 failed | `test_live_search_returns_sources` failed. Firecrawl returned `[]`, with 12 "Blocked by anti-bot" log lines: the DuckDuckGo environment gap (CR-16); `firecrawl.py` was not changed. `test_e2e_live` passed, and passed again after its assertion change (40.9 s), with at least 1 verified evidence item |
+| 4 | Browser UI; real API keys | — | NEEDS HUMAN | Unchanged |
+| 5 | k6 T1 / T3 | — | NOT RUN | No change to routes, SSE, cap, settings or semaphores |
+
+### Next step
+Run `/validate investigator`.

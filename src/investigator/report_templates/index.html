@@ -1,0 +1,49 @@
+{% extends "_base.html" %}
+{% block title %}Collection review{% endblock %}
+{% block header %}<strong>Collection review</strong>{% endblock %}
+{% block content %}
+<h1>Collection review</h1>
+<div class="meta">{{ run.papers_ok }} reviewed · {{ run.papers_failed }} failed · started {{ run.started_at }}</div>
+{% if run.web_enabled and run.web_all_failed %}<div class="warn">Every web context request failed (is Firecrawl running?). Web context is missing.</div>{% endif %}
+{% if run.web_enabled and run.external_all_failed %}<div class="warn">Every external search failed (are Firecrawl and SearXNG running?). Claims could not be independently verified, so none is “Supported”.</div>{% endif %}
+{% if not run.web_enabled %}<div class="warn">Web search was disabled for this run (--no-web): claims are verified only against documents in each paper's external/ folder.</div>{% endif %}
+
+<h2>Papers</h2>
+<table>
+<tr><th>Paper</th><th>Status</th><th>Recommendation</th><th>Verdicts</th></tr>
+{% for row in rows %}
+<tr><td><a href="{{ row.d.paper_id }}/dossier.html">{{ row.d.paper_id }}</a><div class="muted">{{ row.d.title }}</div></td>
+<td><span class="badge {{ 'verified' if row.d.status == 'ok' else 'failed' }}">{{ row.d.status }}</span>{% if row.d.error %}<div class="muted">{{ row.d.error }}</div>{% endif %}</td>
+<td>{% if row.d.recommendation %}<span class="badge {{ verdict_class(row.d.recommendation) }}">{{ row.d.recommendation }}</span> {{ row.d.confidence }}{% else %}—{% endif %}</td>
+<td>{% for k, n in row.counts.items() %}<span class="badge {{ verdict_class(k) }}">{{ k }}: {{ n }}</span> {% endfor %}</td></tr>
+{% endfor %}
+</table>
+
+<h2>Collection summary</h2>
+{% if summary.note %}<div class="warn">{{ summary.note }}</div>{% endif %}
+<p><strong>Compared papers:</strong> {{ summary.compared_papers | join(", ") or "none" }}</p>
+<h3>Conflicting findings across papers</h3>
+{% if summary.conflicts %}<ul>{% for c in summary.conflicts %}<li>{{ c.description }} <span class="muted">({{ c.paper_ids | join(", ") }})</span></li>{% endfor %}</ul>
+{% else %}<p>No conflicts found.</p>{% endif %}
+<h3>Studies that share the same data</h3>
+{% if summary.shared_data %}<ul>{% for c in summary.shared_data %}<li>{{ c.description }} <span class="muted">({{ c.paper_ids | join(", ") }})</span></li>{% endfor %}</ul>
+{% else %}<p>No shared data found.</p>{% endif %}
+<h3>Further evidence needed</h3>
+{% if summary.further_evidence %}<ul>{% for e in summary.further_evidence %}<li>{{ e }}</li>{% endfor %}</ul>
+{% else %}<p class="muted">None noted.</p>{% endif %}
+{% set ok_web = summary.web | selectattr("status", "equalto", "ok") | list %}
+{% if ok_web %}
+<h3>Web context (follow-up literature)</h3>
+<ul>{% for w in ok_web %}<li><code>{{ w.id }}</code> {% if w.url | web_href %}<a href="{{ w.url | web_href }}">{{ w.title }}</a>{% else %}{{ w.title }}{% endif %} <span class="muted">({{ w.purpose }})</span></li>{% endfor %}</ul>
+{% endif %}
+
+<h2>Run</h2>
+<table>
+<tr><th>Duration</th><td>{{ "%.0f" | format(run.duration_s) }} s</td></tr>
+<tr><th>Provider · model</th><td>{{ run.provider }} · {{ run.model }}</td></tr>
+<tr><th>LLM calls</th><td>{{ run.llm_calls }}</td></tr>
+<tr><th>Tokens</th><td>{% if run.tokens_reported %}{{ run.input_tokens }} input · {{ run.output_tokens }} output{% else %}not reported by the provider{% endif %}</td></tr>
+<tr><th>Firecrawl calls</th><td>{{ run.firecrawl_calls }}{% if not run.web_enabled %} (web disabled){% endif %}</td></tr>
+<tr><th>External searches</th><td>{{ run.external_searches }}</td></tr>
+</table>
+{% endblock %}
