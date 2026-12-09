@@ -1,10 +1,10 @@
 # Code Review Report: paper-review
 
-**Generated**: 2026-12-08 (re-run after fix round 6)
-**Reviewer**: AI Code Review (one independent subagent on Phases 4–8, focused on round 6; findings verified in the main session)
-**Mode**: Full. The previous review covered uncommitted changes. The reviewer got the rounds 4–6 diff with round 6 marked, and the previous findings to re-check. The round-6 change is 8 files and under 400 lines, so one reviewer was enough.
-**Base**: no `main`/`develop`/`master` ref; base = commit 8830a84
-**Reviewed**: HEAD 746a489 + uncommitted changes (fix rounds 4–6; same tree as `validation-report.md` re-run 7)
+**Generated**: 2026-12-08 (re-run after fix round 7)
+**Reviewer**: AI Code Review (one independent subagent on Phases 4–8; findings verified in the main session)
+**Mode**: Delta since 3d3e202. The previous review approved exactly the source that was committed as 3d3e202. Round 7 changes 2 files (+15/−8 lines).
+**Base**: no `main` at the time of the feature work; base = commit 8830a84 (`main` now exists at 3d3e202)
+**Reviewed**: HEAD 3d3e202 + uncommitted changes (fix round 7; same tree as `validation-report.md` re-run 8)
 **Overall Status**: APPROVED
 
 ## Gates
@@ -12,20 +12,20 @@
 | Gate | Command | Exit | Result (vs base) |
 |---|---|---|---|
 | Build | `uv run python -m compileall -q src` | 0 | PASS — 0 new warnings |
-| Tests | `uv run pytest -q` | 0 | 360 / 0 / 0 (5 deselected) in 4 runs, plus 2 by the reviewer. The first run had 1 intermittent failure whose name wasn't captured, and it did not recur in 6 runs. The likely cause is the pre-existing wall-clock test `test_quotes.py::test_large_text_is_fast` (CR-20, deferred); this is not proven |
-| Integration | `uv run pytest -m integration -q -rs` (fix round 6, same tree) | 0 | 5 passed, 0 skipped (real Claude Code, Firecrawl + SearXNG) |
-| Live review | `uv run investigator review Papers --out review-output` (same tree) | 0 | 1 paper ok; 18/18 citations; 0 rule violations |
+| Tests | `uv run pytest -q` | 0 | 363 / 0 / 0 (5 deselected); 0 new failures |
+| Integration | `uv run pytest -m integration -q -rs` (fix round 7, same tree) | 0 | 5 passed (real Claude Code, Firecrawl + SearXNG) |
+| Live review | `uv run investigator review Papers --out review-output` (same tree) | 0 | 1 paper ok; 19/19 citations; 0 violations. Browser step 5 confirmed by the user |
 | Changed-line coverage | — | — | not measured (no pytest-cov) |
-| Lint / format | `uv run ruff check . ; uv run ruff format --check .` | 0 / 0 | 0 new errors |
+| Lint / format | `uv run ruff check <2 changed files>`; `uv run ruff format --check <same>` | 0 / 0 | 0 new errors |
 | Type check | `uv run mypy` (strict) | 0 | 0 errors |
-| Vulnerable packages | — | — | not run: no manifest change since the 14:20 run (0 known) |
-| Performance tests | validation report | — | NOT REQUIRED (Load profile: CLI batch tool) |
+| Vulnerable packages | — | — | not run: no manifest change |
+| Performance tests | validation report | — | NOT REQUIRED |
 
 Baseline: reused from `baseline.txt` @ 8830a84. Environment gaps: none. Tracked files changed by gates: none.
 
 ## Acceptance criteria trace
 
-Reused from `validation-report.md` re-run 7 (same tree): 24/24 active ACs MET, 29/29 ECs covered. The reviewer confirmed the new CR-28, CR-30 and CR-32 tests fail against the previous logic.
+Carried over from `validation-report.md` re-run 8 (same tree): 24/24 active ACs MET. AC-13 was re-traced with the new zero-percent cases, and the reviewer confirmed they fail with the pre-fix behaviour.
 
 ## Findings
 
@@ -35,16 +35,13 @@ Reused from `validation-report.md` re-run 7 (same tree): 24/24 active ACs MET, 2
 - **Evidence**: main session: `'straße.de'.encode('idna')` → `strasse.de`, but `idna.encode(..., uts46=True, transitional=False)` → `xn--strae-oqa.de`. Reviewer: Node `new URL` gives `xn--strae-oqa.de`; also `faß.de` and `σς.gr`.
 - **Fix**: reject a host whose UTS46 non-transitional encoding differs from `host.encode("idna")` (or resolve the UTS46 form). Add `http://straße.de/` to the reject cases.
 
-### CR-37. [MEDIUM] Round-6 regression: a zero printed as a percentage gets a tolerance 100× too loose — CONFIRMED
-- **File**: `src/investigator/checks.py:297-302`
-- **Failure scenario**: a paper prints "0%" for a proportion column. The tolerance is 0.5, so a computed 0.3 (30 %) is `match` and counts as internal support.
-- **Evidence**: main session: `_tolerance` for "0%" → 0.5 and "0.0%" → 0.05 (round 5 gave 0.005 for "0%"); "35%" → 0.005 is unchanged.
-- **Fix**: for value 0 with the printed zero followed by `%`, use the ×0.01 scale. Add ("0%", 0, 0.005).
-
 ### CR-33. [MEDIUM] "approximate" cut-off — STILL OPEN (plan wording; user decision)
 Unchanged: it follows the user-approved plan v5 wording "> 10× the printed precision".
 
 ### LOW
+- **CR-40** (new): no negative test pins that "0 (5%)" keeps ±0.5 (the "%" belongs to the 5). Loosening the check to "any % later in the text" would pass the current tests. Fix: add `("0 (5%)", 0, 0.5)`. Main session: `_tolerance` "0 (5%)" → 0.5, correct today.
+- **CR-41** (new): other percent spellings aren't detected: "0 percent" (verified → 0.5), "0 pct", fullwidth "％" and "‰", so the CR-37 failure remains for those rarer spellings. Fix (optional): match `%|％|percent|per cent`.
+- **CR-42** (new, pre-existing, adjacent): a relative tolerance on a reported 0 gives tolerance 0 (`checks.py` `_tolerance`), so any non-zero computed value is a mismatch.
 - **CR-38** (new): `test_one_paper_with_web_hits_clears_the_banner` (`test_review_graph.py:206`) doesn't give paper B `external/` documents, so it would also pass against the round-5 regression. The regression is still caught by `…_banner_names_them`. Fix: add `external/notes.txt` to B.
 - **CR-39** (new): `foo.local。` (ideographic dot) skips the `_BLOCKED_SUFFIXES` check. DNS plus `_is_public_ip` still block private answers, so this is defence in depth only.
 - **CR-29** (STILL OPEN): duplicated host helpers.
@@ -71,6 +68,7 @@ Unchanged: it follows the user-approved plan v5 wording "> 10× the printed prec
 
 | Id | Previous finding | Status | Evidence |
 |---|---|---|---|
+| CR-37 | Percent-printed zero tolerance | FIXED (round 7) | `checks.py:279,298`; `test_checks.py:183-185` fail with the pre-fix logic. Reviewer: "0%", "0 %", "0%,", "-0%" → 0.005; "0.0%", "−0.0%" → 0.0005; decimal zeros unchanged; with "0%", tolerance 0.5 and computed 0.3 → `approximate` (was `match`) |
 | CR-30 | Backslash/userinfo SSRF bypass (HIGH) | FIXED | `firecrawl.py:53,60`; 10 new guard cases plus `test_scrape_backslash_url_never_reaches_firecrawl`, 9 of which fail with HEAD's guard. Reviewer: a 72-URL Python-vs-Node comparison shows no form with the guard True and WHATWG private, except the IDNA-deviation class (CR-36) |
 | CR-31 | Mixed-paper banner | FIXED | `review_graph.py:754`, `index.html:8`; `…_banner_names_them`, `test_one_paper_with_web_hits_clears_the_banner` (test gap → CR-38) |
 | CR-28 | Zero-value precision | FIXED for decimal zeros ("0.00", "0", "r = 0.0", −0.00); percent zero → CR-37 | `checks.py:297`; tolerance table cases |
@@ -89,14 +87,13 @@ Unchanged: it follows the user-approved plan v5 wording "> 10× the printed prec
 **Blocking / required**: none.
 
 **Recommended follow-ups (non-blocking)**:
-- **CR-37**: percent-printed zero tolerance (a round-6 regression; one-line fix plus a test).
-- **CR-36**: IDNA deviation characters in the SSRF guard.
-- **CR-33**: the approximate cut-off (plan decision).
-- **CR-38, CR-39, CR-29**: LOW.
+- **CR-36**: IDNA deviation characters (ß, ς) in the SSRF guard (MEDIUM).
+- **CR-33**: the approximate cut-off (MEDIUM, plan decision).
+- **CR-38 – CR-42, CR-29**: LOW.
 - **CR-5 – CR-22**: deferred by the user.
 
 ### Next steps
 - Ready to commit. Suggested message:
   ```
-  fix(investigator): harden URL guard and evidence rules after review (CR-2, CR-24, CR-26–CR-32)
+  fix(investigator): read a printed "0%" as a proportion in data-check tolerances (CR-37)
   ```

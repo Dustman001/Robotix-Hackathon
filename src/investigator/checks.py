@@ -266,16 +266,17 @@ _NUMBER = re.compile(r"(\d*\.?\d+)(?:\s*(?:[eE]|[x×·*]\s*10\s*\^?)\s*([+-]?\d+
 _SUPERSCRIPTS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789-+")
 
 
-def _printed_numbers(text: str) -> list[tuple[float, float]]:
-    """Every number printed in ``text`` as (value, one unit in its last printed place):
-    "0.52" → (0.52, 0.01), "4.6×10−5" → (4.6e-5, 1e-6), "1,234" → (1234, 1)."""
+def _printed_numbers(text: str) -> list[tuple[float, float, bool]]:
+    """Every number printed in ``text`` as (value, one unit in its last printed place, followed by
+    "%"): "0.52" → (0.52, 0.01, False), "4.6×10−5" → (4.6e-5, 1e-6, False), "5%" → (5, 1, True)."""
     text = text.translate(_SUPERSCRIPTS).replace("−", "-").replace("–", "-")
     text = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text)  # thousands separators
     found = []
     for match in _NUMBER.finditer(text):
         mantissa, exponent = match.group(1), int(match.group(2) or 0)
         decimals = len(mantissa.split(".")[1]) if "." in mantissa else 0
-        found.append((float(mantissa) * 10.0**exponent, 10.0 ** (exponent - decimals)))
+        percent = text[match.end() :].lstrip().startswith("%")
+        found.append((float(mantissa) * 10.0**exponent, 10.0 ** (exponent - decimals), percent))
     return found
 
 
@@ -290,14 +291,17 @@ def _last_place(spec: CheckSpec) -> float:
     value = abs(spec.reported_value)
     units = [
         unit * scale
-        for number, unit in _printed_numbers(spec.reported_text)
+        for number, unit, _ in _printed_numbers(spec.reported_text)
         for scale in (1.0, 0.01, 100.0)
         if abs(number * scale - value) <= 0.5 * unit * scale * (1 + 1e-9)
     ]
-    if value == 0:  # CR-28: every scale "matches" 0; a printed "0.00" means ±0.005, not ±0.00005
+    if value == 0:
+        # CR-28: every scale "matches" 0, so take the printed one: "0.00" means ±0.005, not ±0.00005.
+        # CR-37: a printed "0%" can't tell percent from proportion data; take the proportion
+        # reading (±0.005), as "35%" for 0.35 does, rather than ±0.5, which would let 30 % match.
         units = [
-            unit
-            for number, unit in _printed_numbers(spec.reported_text)
+            unit * (0.01 if percent else 1.0)
+            for number, unit, percent in _printed_numbers(spec.reported_text)
             if abs(number) <= 0.5 * unit * (1 + 1e-9)
         ]
     if units:

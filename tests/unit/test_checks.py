@@ -180,6 +180,9 @@ def test_duplicate_id_invalid(paper: PaperInput) -> None:
         ("0.00", 0, 0.005),  # CR-28: a printed zero keeps its own precision
         ("0", 0, 0.5),
         ("r = 0.0", 0, 0.05),
+        ("0%", 0, 0.005),  # CR-37: a printed zero percent, read as a proportion like "35%"
+        ("0.0 %", 0, 0.0005),
+        ("0% (95% CI -1% to 1%)", 0, 0.005),
         ("4.6×10−5", 4.6e-5, 5e-7),
         ("4.6x10^-5", 4.6e-5, 5e-7),
         ("4.6e-5", 4.6e-5, 5e-7),

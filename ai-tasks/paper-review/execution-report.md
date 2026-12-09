@@ -404,3 +404,35 @@ Files changed in this round:
 
 ### Next step
 `/validate paper-review`, then `/review-code paper-review`.
+
+## Fix round 7 (2026-12-08)
+
+**Mode**: Fix (round 7) · **Branch**: feature/investigator — HEAD 3d3e202 + uncommitted changes · **Status**: COMPLETE
+
+**Source**: `code-review-report.md` (APPROVED after fix round 6). The user ran `/execute paper-review` after the offer to fix CR-37 first, so this round's scope is CR-37 only.
+- Left open: CR-36, CR-33 (needs a plan decision), CR-38, CR-39 and CR-29 (recommended follow-ups).
+- CR-5 – CR-22: deferred by the user.
+
+| Item | Change | Evidence it's fixed |
+|---|---|---|
+| CR-37: a zero printed as a percentage got a tolerance 100× too loose (round-6 regression) | `_printed_numbers` also reports whether the number is followed by "%" (`checks.py:278`). For a reported value of 0, a percent-printed zero is read as a proportion: unit × 0.01, the same convention as "35%" for 0.35 (`checks.py:298`). "0%" → ±0.005, as in round 5, so a computed 30 % no longer matches | `test_default_tolerance_from_printed_precision` gains ("0%", 0, 0.005), ("0.0 %", 0, 0.0005) and ("0% (95% CI -1% to 1%)", 0, 0.005) (`test_checks.py:183`). All 3 fail with the round-6 `checks.py` (git stash) and pass with the fix. The decimal-zero cases from CR-28 are unchanged and pass |
+
+Existing tests changed: none.
+Files changed:
+- `src/investigator/checks.py`
+- `tests/unit/test_checks.py`
+
+Design note: for "0%" the data's units can't be inferred from a zero. The proportion reading (tight, ±0.005) was chosen over the percent reading (±0.5) because a false `match` counts as support silently, while a false `mismatch` shows the computed value next to the reported one in the dossier.
+
+### Validation commands (round 7)
+| Level | Command | Exit | Result | Notes |
+|---|---|---|---|---|
+| 1 | `uv run ruff check . ; uv run ruff format --check . ; uv run mypy` | 0 / 0 / 0 | PASS | |
+| 2 | `uv run pytest -q` | 0 | 363 passed / 0 failed (5 deselected) | +3 |
+| 3 | `uv run pytest -m integration -q -rs` | 0 | 5 passed (214 s) | real Claude Code, Firecrawl + SearXNG |
+| 4 step 2 | `uv run investigator review Papers --out review-output` | 0 | PASS | 1 paper ok |
+| 4 steps 3, 4, 6, 8 | scratchpad `l4check.py` | 0 | PASS | 7 claims, 131 words; 19/19 paper citations; 1 correction; 0 violations; 10 checks: 9 `match` and "2.60" `approximate` (CR-26 live). 12 of 14 searches returned nothing (SearXNG logged 22 rate-limit suspensions in 10 min), and the dossier warns about it (CR-23); so all 7 verdicts are "Not independently verified". That is a property of the external engine, not of this change |
+| 4 steps 5, 9 | browser checks | — | NEEDS HUMAN | as before |
+
+### Next step
+`/validate paper-review`, then `/review-code paper-review`.

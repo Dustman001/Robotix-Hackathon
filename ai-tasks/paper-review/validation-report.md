@@ -1,8 +1,8 @@
 # Validation Report: paper-review
 
-**Generated**: 2026-12-08 (re-run 7, after fix round 6; previous: re-run 6)
+**Generated**: 2026-12-08 (re-run 8, after fix round 7; previous: re-run 7)
 **Validated against**: `ai-tasks/paper-review/plan.md` (version 5)
-**Base**: feature/investigator @ 8830a84 (no `main`/`develop`/`master` ref; same base as the previous reports) → HEAD 746a489 + uncommitted changes (fix rounds 4, 5 and 6)
+**Base**: feature/investigator @ 8830a84 (no `main`/`develop`/`master` ref; same base as the previous reports) → HEAD 3d3e202 (fix rounds 4–6, committed after APPROVED review) + uncommitted changes (fix round 7)
 **Baseline**: `baseline.txt` @ 8830a84 — ruff, format, mypy exit 0; pytest 170 passed, 0 failed; no warnings
 **Overall Status**: PASS
 
@@ -19,15 +19,23 @@ Deviations: 0 CRITICAL, 0 MAJOR, 1 MINOR (VD-9), 11 JUSTIFIED (VD-4–VD-7, VD-1
 
 ## What changed since the previous validation
 
-- Fix round 6 (`execution-report.md` "Fix round 6") addresses review findings CR-30, CR-31, CR-28, CR-32, CR-34 and CR-35:
-  - **CR-30** tightens the SSRF guard. It now rejects `\`, whitespace, control characters and userinfo (`firecrawl.py:53,60`). This conforms to plan Threat row "Outbound Firecrawl calls", which allows only URLs passing `url_allowed`; no plan change is needed.
-  - **CR-31** restores run-wide outage detection (`review_graph.py:754`) and rewords the banner (`index.html:8`). This is within EC-27 as extended in plan v5.
-  - **CR-28**: a printed zero keeps its own precision (`checks.py:297`). Task 8 / AC-13.
-  - **CR-32**: tests only. **CR-34**: log format. **CR-35**: docstring.
-- The plan is unchanged (v5).
-- The Claude Code usage limit has reset, so Level 3 and Level 4 ran in full on this exact tree. No file changed after those runs.
+- Commit 3d3e202 holds everything validated in re-run 7 (fix rounds 4–6). It was pushed to `feature/investigator` and `main`.
+- Fix round 7 (CR-37, `execution-report.md` "Fix round 7") changes only `src/investigator/checks.py` and `tests/unit/test_checks.py`:
+  - `_printed_numbers` now also reports a trailing "%" (`checks.py:278`).
+  - A percent-printed zero is read as a proportion, unit × 0.01 (`checks.py:298`).
+  - This is Task 8 / AC-13 (default tolerance from the printed precision). The plan is unchanged (v5).
+- Levels 3 and 4 ran in fix round 7 on this exact tree; no file changed after them except `execution-report.md`.
 
 ## File reconciliation
+
+| File | Bucket | Plan task | Note |
+|---|---|---|---|
+| `src/investigator/checks.py`, `tests/unit/test_checks.py` | planned & changed | 8 | CR-37; lines cited in "Fix round 7" (`checks.py:278,298`, `test_checks.py:183`) checked |
+| `ai-tasks/paper-review/execution-report.md` | workflow report | — | Fix round 7 appended |
+| Claimed, not changed | none | | |
+
+Earlier rounds (committed in 3d3e202), reconciled in re-run 7:
+
 
 | File | Bucket | Plan task | Note |
 |---|---|---|---|
@@ -42,6 +50,9 @@ Deviations: 0 CRITICAL, 0 MAJOR, 1 MINOR (VD-9), 11 JUSTIFIED (VD-4–VD-7, VD-1
 | Claimed, not changed | none | | every line cited in "Fix round 5" checked: `checks.py:39,334`, `firecrawl.py:69`, `citations.py:47,212,237,280`, `review_models.py:165`, `external_evidence.py:366,392,417`, `review_graph.py:408,757`, `_base.html:22`, and the listed tests |
 
 ## Task compliance
+
+### Round 7 change
+- **Task 8 (`checks.py`, CR-37)** — PASS. For a reported value of 0, a printed zero followed by "%" uses unit × 0.01 (`checks.py:298`), detected by `_printed_numbers` (`:278`); "0%" → ±0.005. `test_default_tolerance_from_printed_precision` cases ("0%", "0.0 %", "0% (95% CI …)") at `test_checks.py:183-185`; fix round 7 showed they fail with the previous `checks.py`. VALIDATE: `uv run pytest tests/unit/test_checks.py -q` → 0 (56 passed).
 
 ### Round 5 changes
 - **Task 8 (`checks.py`, CR-26)** — PASS. `APPROXIMATE_FACTOR = 10.0` (`checks.py:39`); `match` becomes `approximate` when the tolerance is more than 10× half the printed unit and the difference exceeds the printed precision (`:334`), with a reason. `EXECUTED` includes it. `test_loose_model_tolerance_is_approximate_not_match` reproduces the live c11 case. `test_relative_tolerance` changed to expect `approximate` for 1562 vs 1600 ±5 % — the plan v5 behaviour change, with a tight-tolerance `match` case added.
@@ -105,7 +116,7 @@ Unchanged from the 13:45 report except where re-traced:
 | AC-1 | a dossier per paper + linked index | `cli.py`, `review_graph.run_review`, `render.write_index` | round-6 Level 4 step 2 exit 0 | MET |
 | AC-3 | ≤ 150 words, 3–7 claims | `review_graph._claims` | round-6 Level 4: 134 words, 6 claims | MET |
 | AC-11 | page + normalised quote | `citations._paper` | round-6 Level 4 step 4: 18/18 | MET |
-| AC-13 | reported vs computed within tolerance; (v5) loose model tolerance → `approximate` | `checks.py:279-340` | `test_default_tolerance_from_printed_precision`, `test_relative_tolerance`, `test_loose_model_tolerance_is_approximate_not_match`; `test_default_tolerance_from_printed_precision` zero cases (CR-28), `test_approximate_boundary_is_strictly_more_than_ten_times`, `test_approximate_check_file_status_not_verified`; round-6 Level 4: 7 checks `match` | MET |
+| AC-13 | reported vs computed within tolerance (incl. printed zeros, CR-28/CR-37); (v5) loose model tolerance → `approximate` | `checks.py:279-340` | `test_default_tolerance_from_printed_precision`, `test_relative_tolerance`, `test_loose_model_tolerance_is_approximate_not_match`; `test_default_tolerance_from_printed_precision` zero and percent-zero cases (CR-28, CR-37), `test_approximate_boundary_is_strictly_more_than_ten_times`, `test_approximate_check_file_status_not_verified`; round-6 Level 4: 7 checks `match` | MET |
 | AC-16 | corrections listed | `collection`, `_claims` | round-6 Level 4 step 6: 1 correction | MET |
 | AC-19 | Supported only with a verified external `supports` citation; (v5) not from snippets alone | `citations.enforce_verdict` (`:270-285`) | `test_snippet_only_support_caps_supported_at_partial`, `test_page_support_keeps_supported_alongside_snippet`, `test_local_document_support_is_not_a_snippet`; round-6 Level 4 step 8: 0 violations; C6 "Partially supported" from a read page | MET |
 | AC-20 | paper copies excluded | `external_evidence.same_publication_reason` | unit tests; round-6 Level 4: 4 copies excluded, none among 21 `ok` | MET |
@@ -123,12 +134,13 @@ The previous mapping holds; every named test exists and passes. Added coverage:
 | Level | Command | Exit | Result | Notes |
 |---|---|---|---|---|
 | 1 Syntax & style | `uv run ruff check . ; uv run ruff format --check . ; uv run mypy` | 0 / 0 / 0 | PASS | 67 files formatted; 26 source files |
-| 2 Unit tests | `uv run pytest -q` | 0 | 360 / 0 / 0 (5 deselected) | |
-| 3 Integration | `uv run pytest -m integration -q -rs` | 0 | PASS — 5 passed, 0 skipped (177 s) | real Claude Code (usage limit reset), Firecrawl + SearXNG up; run in fix round 6 on this exact tree |
-| 4 step 2 | `uv run investigator review Papers --out review-output` | 0 | PASS | 1 paper ok, `index.html` written |
-| 4 steps 3, 4, 6, 8 | scratchpad `l4check.py` | 0 | PASS | 6 claims, 134 words, Minor revision, Medium; 18/18 paper citations; 1 correction; 0 violations; 12 queries, 21 ok, 4 excluded; C6 "Partially supported" from a read page (nature.com); 13 of 21 sources are snippets (warned); no outage banner |
+| 2 Unit tests | `uv run pytest -q` | 0 | 363 / 0 / 0 (5 deselected) | |
+| 3 Integration | `uv run pytest -m integration -q -rs` | 0 | PASS — 5 passed, 0 skipped (214 s) | real Claude Code, Firecrawl + SearXNG; run in fix round 7 on this exact source tree |
+| 4 step 2 | `uv run investigator review Papers --out review-output` | 0 | PASS | 1 paper ok (fix round 7, same tree) |
+| 4 steps 3, 4, 6, 8 | scratchpad `l4check.py` | 0 | PASS | 7 claims, 131 words; 19/19 paper citations; 1 correction; 0 violations; 10 checks: 9 `match`, "2.60" `approximate`. 12 of 14 searches were empty (SearXNG logged 22 rate-limit suspensions) and the dossier warns about it; all verdicts "Not independently verified". That comes from the engine, not from this change |
 | 4 step 7 | no code executed | — | PASS (unit) | `test_code_never_executed` |
-| 4 steps 5, 9 | browser checks | — | NEEDS HUMAN | see Conclusion |
+| 4 step 5 | browser: click a paper citation | — | PASS (human) | user, 2026-12-08: "clicking the paper citation opens the pdf at the page cited" |
+| 4 step 9 | browser: external citation quote on its page | — | NEEDS HUMAN | this run has no Supported/Partially supported claim |
 | 5 Additional | — | — | NOT RUN | none defined |
 
 Pre-existing failures (in the baseline): none.
@@ -160,5 +172,4 @@ Unchanged: same reasons and recommendations (ACCEPTABLE).
 **Required before /review-code**: none
 **Accepted by the user**: none
 **Needs human**:
-- Level 4 step 5: open `review-output/index.html` → the Meigs dossier; click a paper citation (PDF opens at that page) and a data citation; check the snippet warning.
-- Level 4 step 9: C6 is "Partially supported" with an external page citation (X3, nature.com): click it and confirm the quote is on the page.
+- Level 4 step 9: on a run with a Supported/Partially supported claim, click its external citation and confirm the quote is on that page. (Step 5 confirmed by the user on 2026-12-08.)
