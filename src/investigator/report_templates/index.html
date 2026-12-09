@@ -40,9 +40,14 @@
 <h2>Run</h2>
 <table>
 <tr><th>Duration</th><td>{{ "%.0f" | format(run.duration_s) }} s</td></tr>
-<tr><th>Provider · model</th><td>{{ run.provider }} · {{ run.model }}</td></tr>
+<tr><th>Default provider</th><td>{{ run.provider }}</td></tr>
+{% set mapped = run.stages | rejectattr("provider", "equalto", run.provider) | list %}
+<tr><th>Stages</th><td>{% if mapped %}{% for s in mapped %}{{ s.stage }} → {{ s.provider }}{% if not loop.last %}; {% endif %}{% endfor %}; every other stage: default{% else %}all stages: default{% endif %}</td></tr>
 <tr><th>LLM calls</th><td>{{ run.llm_calls }}</td></tr>
 <tr><th>Tokens</th><td>{% if run.tokens_reported %}{{ run.input_tokens }} input · {{ run.output_tokens }} output{% else %}not reported by the provider{% endif %}</td></tr>
+{% if run.providers | length > 1 %}
+<tr><th>Calls by provider</th><td>{% for p in run.providers %}{{ p.provider }}: {{ p.calls }} calls{% if p.tokens_reported %} · {{ p.input_tokens }} input · {{ p.output_tokens }} output{% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}</td></tr>
+{% endif %}
 <tr><th>Firecrawl calls</th><td>{{ run.firecrawl_calls }}{% if not run.web_enabled %} (web disabled){% endif %}</td></tr>
 <tr><th>External searches</th><td>{{ run.external_searches }}</td></tr>
 </table>

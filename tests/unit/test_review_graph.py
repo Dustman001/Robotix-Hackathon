@@ -1,5 +1,6 @@
 import asyncio
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -21,8 +22,9 @@ from review_fixtures import PAPER_PAGES, make_paper, spec
 
 from investigator.collection import discover
 from investigator.config import Settings
-from investigator.domain import ProviderChoice
+from investigator.domain import STAGES, ProviderChoice
 from investigator.llm.base import LLMAuthError, LLMResponseError
+from investigator.llm.factory import StagePlan
 from investigator.review_graph import ReviewDeps, _external_all_failed, review_paper, run_review, trim_summary
 from investigator.review_models import (
     ClaimAssessment,
@@ -36,6 +38,7 @@ from investigator.review_models import (
 )
 
 CHOICE = ProviderChoice(provider="claude-cli", model="opus")
+PLAN = StagePlan.single(CHOICE)
 
 
 def _deps(tmp_path: Path, llm: Any, web: Any = None, **settings: Any) -> ReviewDeps:
@@ -178,7 +181,7 @@ async def test_every_search_empty_flags_index(tmp_path: Path) -> None:
     # CR-23: every search answered with no results (rate-limited engine): dossier and index both warn
     root = tmp_path / "papers"
     make_paper(root)
-    result = await run_review(discover(root), _deps(tmp_path, ReviewFakeLLM(), FakeWeb(results=[])), CHOICE)
+    result = await run_review(discover(root), _deps(tmp_path, ReviewFakeLLM(), FakeWeb(results=[])), PLAN)
     [d] = result.dossiers
     assert d.status == "ok" and any("returned nothing" in w for w in d.warnings)
     assert result.run.external_all_failed is True
@@ -194,7 +197,7 @@ async def test_every_search_empty_with_local_documents_banner_names_them(tmp_pat
     (folder / "external" / "notes.txt").write_text(
         "An independent cohort replicated it. " * 40, encoding="utf-8"
     )
-    result = await run_review(discover(root), _deps(tmp_path, ReviewFakeLLM(), FakeWeb(results=[])), CHOICE)
+    result = await run_review(discover(root), _deps(tmp_path, ReviewFakeLLM(), FakeWeb(results=[])), PLAN)
     [d] = result.dossiers
     assert any(x.origin == "local" and x.status == "ok" for x in d.external)
     assert any("only the external/ documents can verify claims" in w for w in d.warnings)
@@ -208,12 +211,12 @@ async def test_one_paper_with_web_hits_clears_the_banner(tmp_path: Path) -> None
     empty = await run_review(
         discover(make_paper(tmp_path / "a").parent),
         _deps(tmp_path / "ra", ReviewFakeLLM(), FakeWeb(results=[])),
-        CHOICE,
+        PLAN,
     )
     hits = await run_review(
         discover(make_paper(tmp_path / "b").parent),
         _deps(tmp_path / "rb", ReviewFakeLLM(), FakeWeb()),
-        CHOICE,
+        PLAN,
     )
     assert _external_all_failed(empty.dossiers) is True
     assert _external_all_failed(empty.dossiers + hits.dossiers) is False
@@ -222,7 +225,7 @@ async def test_one_paper_with_web_hits_clears_the_banner(tmp_path: Path) -> None
 async def test_search_with_results_does_not_flag_index(tmp_path: Path) -> None:
     root = tmp_path / "papers"
     make_paper(root)
-    result = await run_review(discover(root), _deps(tmp_path, ReviewFakeLLM(), FakeWeb()), CHOICE)
+    result = await run_review(discover(root), _deps(tmp_path, ReviewFakeLLM(), FakeWeb()), PLAN)
     assert result.run.external_all_failed is False
 
 
@@ -354,7 +357,7 @@ async def test_missing_pdf_failed_dossier_others_continue(tmp_path: Path) -> Non
     make_paper(root, "01_No_Pdf", with_pdf=False)
     make_paper(root, "02_Good")
     deps = _deps(tmp_path, ReviewFakeLLM())
-    result = await run_review(discover(root), deps, CHOICE)
+    result = await run_review(discover(root), deps, PLAN)
     by_id = {d.paper_id: d for d in result.dossiers}
     assert by_id["01_No_Pdf"].status == "failed" and "paper.pdf not found" in by_id["01_No_Pdf"].error
     assert by_id["01_No_Pdf"].failed_stage == "ingest"
@@ -400,7 +403,7 @@ async def test_provider_auth_error_aborts_run(tmp_path: Path) -> None:
     make_paper(root)
     llm = ReviewFakeLLM(errors={ClaimsExtraction: LLMAuthError("fake", "not logged in")})
     with pytest.raises(LLMAuthError):
-        await run_review(discover(root), _deps(tmp_path, llm), CHOICE)
+        await run_review(discover(root), _deps(tmp_path, llm), PLAN)
 
 
 async def test_summary_over_150_words_retried_then_trimmed(tmp_path: Path) -> None:
@@ -465,7 +468,7 @@ async def test_paper_concurrency_bounded(tmp_path: Path) -> None:
     rg_review = rg.review_paper
     rg.review_paper = tracking  # type: ignore[assignment]
     try:
-        await run_review(discover(root), _deps(tmp_path, ReviewFakeLLM(), paper_concurrency=2), CHOICE)
+        await run_review(discover(root), _deps(tmp_path, ReviewFakeLLM(), paper_concurrency=2), PLAN)
     finally:
         rg.review_paper = rg_review  # type: ignore[assignment]
     assert peak == 2
@@ -475,7 +478,7 @@ async def test_collection_summary_and_index_written(tmp_path: Path) -> None:
     root = tmp_path / "papers"
     make_paper(root, "01_A")
     make_paper(root, "02_B")
-    result = await run_review(discover(root), _deps(tmp_path, ReviewFakeLLM(), FakeWeb()), CHOICE)
+    result = await run_review(discover(root), _deps(tmp_path, ReviewFakeLLM(), FakeWeb()), PLAN)
     out = tmp_path / "out"
     index = (out / "index.html").read_text(encoding="utf-8")
     assert 'href="01_A/dossier.html"' in index and 'href="02_B/dossier.html"' in index
@@ -507,3 +510,91 @@ async def test_approximate_check_file_status_not_verified(tmp_path: Path) -> Non
     assert data_file.status == "read" and "approximately" in data_file.note
     cited = [c for v in d.verdicts for c in v.citations if c.kind == "data_check"]
     assert cited and all(c.stance == "neutral" for c in cited)
+
+
+# --- per-stage providers (Task 6) ---
+
+STAGE_SCHEMAS = {
+    "claims": "ClaimsExtraction",
+    "figures": "FigureReading",
+    "data": "DataCheckPlan",
+    "code": "CodeReview",
+    "queries": "ExternalQueryPlan",
+    "assess": "ClaimAssessment",
+    "synthesis": "DossierSynthesis",
+    "collection": "CollectionSynthesis",
+}
+
+
+async def test_stage_routing_sends_each_stage_to_its_client(tmp_path: Path) -> None:
+    # AC-2: one fake per stage; each receives only its own stage's schema
+    root = tmp_path / "papers"
+    make_paper(root, with_code=True)
+    fakes = {stage: ReviewFakeLLM() for stage in STAGE_SCHEMAS}
+    default = ReviewFakeLLM()
+    deps = replace(_deps(tmp_path, default, FakeWeb()), stage_llms=dict(fakes))  # type: ignore[arg-type]
+    result = await run_review(discover(root), deps, PLAN)
+    assert result.dossiers[0].status == "ok", result.dossiers[0].error
+    for stage, fake in fakes.items():
+        assert fake.calls, f"stage {stage} got no call"
+        assert {c[0] for c in fake.calls} == {STAGE_SCHEMAS[stage]}, stage
+    assert default.calls == []
+
+
+async def test_unmapped_stages_use_default_llm(tmp_path: Path) -> None:
+    # AC-1: only "queries" is mapped; everything else goes to the default client
+    root = tmp_path / "papers"
+    make_paper(root)
+    queries, default = ReviewFakeLLM(), ReviewFakeLLM()
+    deps = replace(_deps(tmp_path, default, FakeWeb()), stage_llms={"queries": queries})
+    await run_review(discover(root), deps, PLAN)
+    assert {c[0] for c in queries.calls} == {"ExternalQueryPlan"}
+    assert "ExternalQueryPlan" not in {c[0] for c in default.calls}
+    assert {"ClaimsExtraction", "ClaimAssessment", "DossierSynthesis"} <= {c[0] for c in default.calls}
+
+
+async def test_dossier_llm_calls_counts_all_stage_clients(tmp_path: Path) -> None:
+    # AC-8: the dossier's llm_calls is the sum over every stage client the paper used
+    root = tmp_path / "papers"
+    make_paper(root)
+    queries, default = ReviewFakeLLM(), ReviewFakeLLM()
+    deps = replace(_deps(tmp_path, default, FakeWeb()), stage_llms={"queries": queries, "claims": default})
+    paper = discover(root)[0]
+    d = await review_paper(paper, deps)
+    assert queries.calls and d.llm_calls == len(queries.calls) + len(default.calls)
+
+
+async def test_run_info_lists_stages_and_provider_usage(tmp_path: Path) -> None:
+    # AC-8: RunInfo names each stage's provider and gives calls/tokens per distinct client
+    root = tmp_path / "papers"
+    make_paper(root)
+    local = ProviderChoice(provider="local", model="gpt-oss-20b")
+    plan = StagePlan(default=CHOICE, stages={"queries": local, "claims": local})
+    shared_local, default = ReviewFakeLLM(), ReviewFakeLLM()
+    deps = replace(
+        _deps(tmp_path, default, FakeWeb()), stage_llms={"queries": shared_local, "claims": shared_local}
+    )
+    result = await run_review(discover(root), deps, plan)
+    run = result.run
+    stages = {s.stage: s.provider for s in run.stages}
+    assert list(stages) == list(STAGES)
+    assert stages["queries"] == stages["claims"] == "Local (OpenAI-compatible) · gpt-oss-20b"
+    assert stages["assess"] == "Claude Code (headless) · opus"
+    assert [(p.provider, p.calls) for p in run.providers] == [
+        ("Claude Code (headless) · opus", len(default.calls)),
+        ("Local (OpenAI-compatible) · gpt-oss-20b", len(shared_local.calls)),
+    ]
+    assert run.llm_calls == len(default.calls) + len(shared_local.calls)
+    assert run.input_tokens == 10 * run.llm_calls and run.tokens_reported
+    saved = json.loads((tmp_path / "out" / "collection.json").read_text(encoding="utf-8"))["run"]
+    assert len(saved["stages"]) == 8 and len(saved["providers"]) == 2
+
+
+async def test_provider_level_error_in_stage_client_aborts(tmp_path: Path) -> None:
+    # EC-17: a bad key on one stage's client still aborts the whole run
+    root = tmp_path / "papers"
+    make_paper(root)
+    broken = ReviewFakeLLM(errors={ExternalQueryPlan: LLMAuthError("local", "key rejected")})
+    deps = replace(_deps(tmp_path, ReviewFakeLLM(), FakeWeb()), stage_llms={"queries": broken})
+    with pytest.raises(LLMAuthError):
+        await run_review(discover(root), deps, PLAN)

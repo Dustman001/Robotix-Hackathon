@@ -45,9 +45,10 @@ from investigator.citations import (
 from investigator.collection import PaperFile, PaperInput
 from investigator.config import Settings
 from investigator.datafiles import DataFileError, PaperData, profile_tables
-from investigator.domain import ProviderChoice
+from investigator.domain import STAGES, ProviderChoice, Stage
 from investigator.external_evidence import gather_external
 from investigator.llm.base import PROVIDER_LEVEL_ERRORS, ImageInput, LLMClient, LLMError, T, Usage
+from investigator.llm.factory import StagePlan
 from investigator.pdf_text import (
     PdfError,
     PdfPages,
@@ -75,7 +76,9 @@ from investigator.review_models import (
     FileStatus,
     LLMCitation,
     Problem,
+    ProviderUsage,
     RunInfo,
+    StageProvider,
     WebSource,
 )
 from investigator.web_context import WebClient, all_failed, gather_collection, gather_paper
@@ -91,11 +94,16 @@ class PaperFailure(Exception):
 
 @dataclass
 class ReviewDeps:
-    llm: LLMClient
+    llm: LLMClient  # the default client: every stage not in ``stage_llms``
     web: WebClient | None
     settings: Settings
     out_dir: Path
     paper_semaphore: asyncio.Semaphore
+    stage_llms: dict[Stage, LLMClient] = field(default_factory=dict)
+
+    def llm_for(self, stage: Stage) -> LLMClient:
+        """The client for one review stage (per-stage-providers D-12)."""
+        return self.stage_llms.get(stage, self.llm)
 
 
 @dataclass
@@ -111,14 +119,21 @@ class _Work:
     warnings: list[str] = field(default_factory=list)
 
 
-class _CountingLLM:
-    """Counts one paper's LLM calls (papers run concurrently, so a global delta would mix them)."""
+@dataclass
+class _Tally:
+    calls: int = 0
 
-    def __init__(self, inner: LLMClient) -> None:
+
+class _CountingLLM:
+    """Counts one paper's LLM calls (papers run concurrently, so a global delta would mix them).
+
+    Every stage client of a paper shares one tally, so ``llm_calls`` covers all of them."""
+
+    def __init__(self, inner: LLMClient, tally: _Tally) -> None:
         self._inner = inner
+        self._tally = tally
         self.name = inner.name
         self.model = inner.model
-        self.calls = 0
 
     @property
     def usage(self) -> Usage:
@@ -127,11 +142,23 @@ class _CountingLLM:
     async def generate(
         self, *, system: str, user: str, schema: type[T], images: Sequence[ImageInput] = ()
     ) -> T:
-        self.calls += 1
+        self._tally.calls += 1
         return await self._inner.generate(system=system, user=user, schema=schema, images=images)
 
     async def aclose(self) -> None:
         return None
+
+
+def _counting(deps: ReviewDeps, tally: _Tally) -> ReviewDeps:
+    """``deps`` with each distinct client wrapped once, all counting into ``tally``."""
+    wrapped: dict[int, LLMClient] = {}
+
+    def wrap(client: LLMClient) -> LLMClient:
+        return wrapped.setdefault(id(client), _CountingLLM(client, tally))
+
+    return replace(
+        deps, llm=wrap(deps.llm), stage_llms={stage: wrap(c) for stage, c in deps.stage_llms.items()}
+    )
 
 
 # --- helpers ---------------------------------------------------------------------------------
@@ -233,7 +260,7 @@ async def _claims(work: _Work, deps: ReviewDeps) -> tuple[ClaimsExtraction, list
     corrections = _corrections_text(work)
 
     async def ask(note: str) -> ClaimsExtraction:
-        return await deps.llm.generate(
+        return await deps.llm_for("claims").generate(
             system=prompts.claims_system(),
             user=prompts.claims_user(
                 paper_id=paper.paper_id,
@@ -319,7 +346,7 @@ async def _figures(work: _Work, claims: list[Claim], deps: ReviewDeps) -> list[F
         try:
             png = await asyncio.to_thread(render_page_png, pdf, page, settings.figure_dpi)
             await asyncio.to_thread(_write_bytes, folder / f"page-{page:03d}.png", png)
-            reading = await deps.llm.generate(
+            reading = await deps.llm_for("figures").generate(
                 system=prompts.FIGURE_SYSTEM,
                 user=prompts.figure_user(
                     page=page, labels=labels, page_text=work.pages.pages[page - 1], claims=claims
@@ -386,7 +413,7 @@ async def _data(work: _Work, claims: list[Claim], deps: ReviewDeps) -> tuple[lis
     if not profiles or deps.settings.max_data_checks == 0:
         return [], 0
     try:
-        plan = await deps.llm.generate(
+        plan = await deps.llm_for("data").generate(
             system=prompts.data_system(deps.settings.max_data_checks),
             user=prompts.data_user(claims=claims, profiles=profiles),
             schema=DataCheckPlan,
@@ -418,7 +445,7 @@ async def _code(work: _Work, claims: list[Claim], ctx: CitationContext, deps: Re
     if not work.code:
         return []
     try:
-        review = await deps.llm.generate(
+        review = await deps.llm_for("code").generate(
             system=prompts.CODE_SYSTEM,
             user=prompts.code_user(claims=claims, methods_text=work.paper_text, code=work.code),
             schema=CodeReview,
@@ -451,7 +478,7 @@ async def _assess(
     async def one(claim: Claim) -> ClaimVerdict:
         linked = [x for x in ctx.external if x.origin == "local" or claim.id in x.claim_ids]
         try:
-            assessment = await deps.llm.generate(
+            assessment = await deps.llm_for("assess").generate(
                 system=prompts.ASSESS_SYSTEM,
                 user=prompts.assess_user(
                     claim=claim,
@@ -509,7 +536,7 @@ async def _synthesis(
         for v in dossier.verdicts
     ]
     files = [f"{f.rel}: {f.role}, {f.kind}, {f.status} {f.note}".strip() for f in work.files.values()]
-    synthesis = await deps.llm.generate(
+    synthesis = await deps.llm_for("synthesis").generate(
         system=prompts.SYNTH_SYSTEM,
         user=prompts.synth_user(
             title=work.paper.title,
@@ -552,8 +579,8 @@ async def _synthesis(
 
 async def review_paper(paper: PaperInput, deps: ReviewDeps) -> Dossier:
     started = time.monotonic()
-    counter = _CountingLLM(deps.llm)
-    deps = replace(deps, llm=counter)
+    tally = _Tally()
+    deps = _counting(deps, tally)
     dossier = Dossier(
         paper_id=paper.paper_id,
         title=paper.title,
@@ -600,7 +627,7 @@ async def review_paper(paper: PaperInput, deps: ReviewDeps) -> Dossier:
 
         stage = "external evidence"
         external = await gather_external(
-            paper, claims, checks, llm=deps.llm, web=deps.web, settings=deps.settings
+            paper, claims, checks, llm=deps.llm_for("queries"), web=deps.web, settings=deps.settings
         )
         ctx.external = external.sources
         dossier.external, dossier.external_queries = external.sources, external.queries
@@ -627,7 +654,7 @@ async def review_paper(paper: PaperInput, deps: ReviewDeps) -> Dossier:
     if work is not None:
         dossier.files = list(work.files.values())
         dossier.warnings = work.warnings
-    dossier.llm_calls = counter.calls
+    dossier.llm_calls = tally.calls
     dossier.duration_s = time.monotonic() - started
     try:
         await asyncio.to_thread(write_dossier, dossier, deps.out_dir)
@@ -684,7 +711,7 @@ async def summarize(dossiers: list[Dossier], papers: list[PaperInput], deps: Rev
     ok_papers = [by_id[d.paper_id] for d in ok]
     web = await gather_collection(ok_papers, deps.web)
     try:
-        synthesis = await deps.llm.generate(
+        synthesis = await deps.llm_for("collection").generate(
             system=prompts.COLLECTION_SYSTEM,
             user=prompts.collection_user(
                 dossier_blocks=[_dossier_block(d, by_id[d.paper_id]) for d in ok], web=web
@@ -765,31 +792,63 @@ class ReviewResult:
     index_path: Path
 
 
-async def run_review(papers: list[PaperInput], deps: ReviewDeps, choice: ProviderChoice) -> ReviewResult:
+def _stage_text(plan: StagePlan) -> str:
+    """``claims:local/gpt-oss-20b,assess:claude-cli/opus`` for the log, or ``default``."""
+    mapped = [f"{s}:{c.provider}/{c.model}" for s, c in plan.stages.items()]
+    return ",".join(mapped) or "default"
+
+
+def _clients_with_choice(deps: ReviewDeps, plan: StagePlan) -> list[tuple[ProviderChoice, LLMClient]]:
+    """Each distinct client once, with the choice it serves (the default first)."""
+    pairs = [(plan.default, deps.llm)] + [
+        (plan.choice_for(stage), deps.stage_llms[stage]) for stage in STAGES if stage in deps.stage_llms
+    ]
+    seen: dict[int, tuple[ProviderChoice, LLMClient]] = {}
+    for choice, client in pairs:
+        seen.setdefault(id(client), (choice, client))
+    return list(seen.values())
+
+
+async def run_review(papers: list[PaperInput], deps: ReviewDeps, plan: StagePlan) -> ReviewResult:
     started_at = datetime.now(UTC)
     started = time.monotonic()
+    choice = plan.default
     logger.info(
-        "review started papers=%d provider=%s model=%s web=%s",
+        "review started papers=%d provider=%s model=%s stages=%s web=%s",
         len(papers),
         choice.provider,
         choice.model,
+        _stage_text(plan),
         deps.web is not None,
     )
     graph = build_collection_graph(deps)
     state = await graph.ainvoke({"papers": papers, "dossiers": [], "summary": None})
     dossiers: list[Dossier] = sorted(state["dossiers"], key=lambda d: d.paper_id)
     summary: CollectionSummary = state["summary"]
-    usage = deps.llm.usage
+    clients = _clients_with_choice(deps, plan)
+    providers = [
+        ProviderUsage(
+            provider=c.label,
+            calls=client.usage.calls,
+            input_tokens=client.usage.input_tokens,
+            output_tokens=client.usage.output_tokens,
+            tokens_reported=client.usage.tokens_reported,
+        )
+        for c, client in clients
+    ]
+    used = [p for p in providers if p.calls]
     web_sources: list[WebSource] = [w for d in dossiers for w in d.web] + summary.web
     run = RunInfo(
         started_at=started_at.isoformat(timespec="seconds"),
         duration_s=time.monotonic() - started,
         provider=choice.label,
         model=choice.model,
-        llm_calls=deps.llm.usage.calls,
-        input_tokens=usage.input_tokens,
-        output_tokens=usage.output_tokens,
-        tokens_reported=usage.tokens_reported,
+        llm_calls=sum(p.calls for p in providers),
+        input_tokens=sum(p.input_tokens for p in providers),
+        output_tokens=sum(p.output_tokens for p in providers),
+        tokens_reported=bool(used) and all(p.tokens_reported for p in used),
+        stages=[StageProvider(stage=s, provider=plan.choice_for(s).label) for s in STAGES],
+        providers=providers,
         firecrawl_calls=deps.web.calls if deps.web is not None else 0,
         web_enabled=deps.web is not None,
         web_all_failed=deps.web is not None and all_failed(web_sources),
@@ -800,10 +859,11 @@ async def run_review(papers: list[PaperInput], deps: ReviewDeps, choice: Provide
     )
     index_path = await asyncio.to_thread(write_index, summary, dossiers, run, deps.out_dir)
     logger.info(
-        "review done ok=%d failed=%d llm_calls=%d duration=%.0fs out=%s",
+        "review done ok=%d failed=%d llm_calls=%d calls_by_provider=%s duration=%.0fs out=%s",
         run.papers_ok,
         run.papers_failed,
         run.llm_calls,
+        ",".join(f"{c.provider}/{c.model}:{client.usage.calls}" for c, client in clients),
         run.duration_s,
         deps.out_dir,
     )

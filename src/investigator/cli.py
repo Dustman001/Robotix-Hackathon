@@ -11,9 +11,11 @@ import asyncio
 import logging
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
+from pydantic import ValidationError
 
 from investigator import logging_setup
 from investigator.collection import PaperInput, discover
@@ -22,6 +24,8 @@ from investigator.domain import ProviderChoice
 from investigator.firecrawl import FirecrawlClient
 from investigator.llm import factory
 from investigator.llm.base import PROVIDER_LEVEL_ERRORS, LimitedLLM, LLMClient
+from investigator.llm.factory import StagePlan
+from investigator.llm.local_client import LocalLLM
 from investigator.review_graph import ReviewDeps, ReviewResult, run_review
 
 logger = logging.getLogger(__name__)
@@ -68,18 +72,47 @@ def _validate(papers_dir: Path, out_dir: Path, only: Sequence[str]) -> list[Pape
     return papers
 
 
-def build_llm(settings: Settings) -> tuple[LLMClient, ProviderChoice]:
-    choice = factory.resolve_choice(settings)
-    client = factory.build_client(choice, factory.api_key_for(settings, choice.provider), settings)
-    return client, choice
+@dataclass
+class LLMSetup:
+    """The stage plan and one client per distinct (provider, model) in it."""
+
+    plan: StagePlan
+    clients: dict[ProviderChoice, LLMClient]
+
+
+def build_llms(settings: Settings) -> LLMSetup:
+    """Resolve every stage's provider (``LLMConfigError`` on a misconfigured one) and build clients."""
+    plan = factory.resolve_stages(settings)
+    return LLMSetup(plan=plan, clients=factory.build_clients(plan, settings))
+
+
+async def _close_all(clients: Sequence[LLMClient]) -> None:
+    for client in clients:
+        try:
+            await client.aclose()
+        except Exception as err:  # one client failing to close must not leave the others open
+            logger.warning("LLM client not closed provider=%s error=%s", client.name, type(err).__name__)
 
 
 async def _run(papers: list[PaperInput], out_dir: Path, settings: Settings, use_web: bool) -> ReviewResult:
-    client, choice = build_llm(settings)
-    llm = LimitedLLM(client, asyncio.Semaphore(settings.llm_concurrency))
+    setup = build_llms(settings)
     http: httpx.AsyncClient | None = None
     web: FirecrawlClient | None = None
     try:
+        # A dead or wrong local server fails here, before any paper is read (exit 2).
+        for client in setup.clients.values():
+            if isinstance(client, LocalLLM):
+                await client.preflight()
+        # One semaphore per client, except that every local model shares one: they run on the same
+        # server, and INVESTIGATOR_LOCAL_CONCURRENCY caps calls to that server (CR-4).
+        local_sem = asyncio.Semaphore(settings.local_concurrency)
+        limited: dict[ProviderChoice, LLMClient] = {
+            choice: LimitedLLM(
+                client,
+                local_sem if choice.provider == "local" else asyncio.Semaphore(settings.llm_concurrency),
+            )
+            for choice, client in setup.clients.items()
+        }
         if use_web:
             http = httpx.AsyncClient(timeout=settings.firecrawl_timeout_s)
             web = FirecrawlClient(
@@ -90,22 +123,29 @@ async def _run(papers: list[PaperInput], out_dir: Path, settings: Settings, use_
                 min_source_chars=settings.min_source_chars,
             )
         deps = ReviewDeps(
-            llm=llm,
+            llm=limited[setup.plan.default],
             web=web,
             settings=settings,
             out_dir=out_dir,
             paper_semaphore=asyncio.Semaphore(settings.paper_concurrency),
+            stage_llms={stage: limited[choice] for stage, choice in setup.plan.stages.items()},
         )
-        return await run_review(papers, deps, choice)
+        return await run_review(papers, deps, setup.plan)
     finally:
-        await client.aclose()
+        await _close_all(list(setup.clients.values()))
         if http is not None:
             await http.aclose()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    settings = get_settings()
+    try:
+        settings = get_settings()
+    except ValidationError as err:  # e.g. an unknown stage in INVESTIGATOR_STAGE_PROVIDERS
+        first = err.errors()[0]
+        field = ".".join(str(p) for p in first.get("loc", ()))
+        print(f"investigator: invalid configuration: {field}: {first['msg']}", file=sys.stderr)
+        return EXIT_USAGE
     logging_setup.configure(settings.log_level)
     try:
         papers = _validate(args.papers, args.out, args.paper)

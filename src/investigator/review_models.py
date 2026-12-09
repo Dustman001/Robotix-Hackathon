@@ -284,6 +284,23 @@ class Dossier(BaseModel):
     duration_s: float = 0.0
 
 
+class StageProvider(BaseModel):
+    """The provider (label, model included) one review stage used."""
+
+    stage: str
+    provider: str
+
+
+class ProviderUsage(BaseModel):
+    """Calls and tokens of one distinct LLM client in a run."""
+
+    provider: str
+    calls: int
+    input_tokens: int
+    output_tokens: int
+    tokens_reported: bool
+
+
 class RunInfo(BaseModel):
     started_at: str
     duration_s: float
@@ -300,6 +317,9 @@ class RunInfo(BaseModel):
     papers_failed: int
     external_searches: int = 0
     external_all_failed: bool = False
+    # per-stage-providers: defaults keep older collection.json files and callers valid
+    stages: list[StageProvider] = Field(default_factory=list)
+    providers: list[ProviderUsage] = Field(default_factory=list)
 
 
 class CollectionSummary(BaseModel):

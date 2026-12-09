@@ -1,0 +1,7 @@
+# base 1403f9b (main = feature/investigator), commands: ruff check . ; ruff format --check . ; mypy ; pytest -q
+ruff check: exit 0
+ruff format --check: exit 0
+mypy: Success: no issues found in 26 source files
+pytest -q: 363 passed, 5 deselected in 42.87s
+warnings: none
+failing tests: none

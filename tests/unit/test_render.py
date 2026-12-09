@@ -8,7 +8,9 @@ from investigator.review_models import (
     CollectionFinding,
     CollectionSummary,
     Dossier,
+    ProviderUsage,
     RunInfo,
+    StageProvider,
     WebSource,
 )
 
@@ -192,3 +194,37 @@ def test_index_warns_when_external_search_failed() -> None:
     assert "external/ folder" in off and "Every external search failed" not in off
     counts = index_html(summary, [_external_dossier()], RUN)
     assert "Not independently verified: 1" in counts
+
+
+def test_index_shows_stage_providers_and_usage() -> None:
+    # AC-8: mapped stages and per-provider calls are visible on the index
+    default, local = "Claude Code (headless) · opus", "Local (OpenAI-compatible) · gpt-oss-20b"
+    run = RUN.model_copy(
+        update={
+            "stages": [
+                StageProvider(stage="claims", provider=local),
+                StageProvider(stage="assess", provider=default),
+                StageProvider(stage="queries", provider=local),
+            ],
+            "providers": [
+                ProviderUsage(
+                    provider=default, calls=30, input_tokens=900, output_tokens=150, tokens_reported=True
+                ),
+                ProviderUsage(
+                    provider=local, calls=12, input_tokens=100, output_tokens=50, tokens_reported=True
+                ),
+            ],
+        }
+    )
+    summary = CollectionSummary(compared_papers=[], conflicts=[], shared_data=[], further_evidence=[])
+    html = index_html(summary, [], run)
+    assert f"claims → {local}; queries → {local}; every other stage: default" in html
+    assert "assess →" not in html
+    assert f"{default}: 30 calls · 900 input · 150 output" in html and f"{local}: 12 calls" in html
+
+
+def test_index_single_provider_shows_default_only() -> None:
+    summary = CollectionSummary(compared_papers=[], conflicts=[], shared_data=[], further_evidence=[])
+    html = index_html(summary, [], RUN)
+    assert "Claude Code (headless) · opus" in html and "opus · opus" not in html
+    assert "all stages: default" in html and "Calls by provider" not in html

@@ -13,6 +13,21 @@ SourceKind = Literal["page", "snippet"]
 ProviderName = Literal["anthropic", "openai", "google"]
 PROVIDERS: tuple[ProviderName, ...] = ("anthropic", "openai", "google")
 CLI_PROVIDER = "claude-cli"
+LOCAL_PROVIDER = "local"
+ChoiceProvider = Literal["anthropic", "openai", "google", "claude-cli", "local"]
+
+# The LLM stages of a review, each of which can use its own provider (per-stage-providers).
+Stage = Literal["claims", "figures", "data", "code", "queries", "assess", "synthesis", "collection"]
+STAGES: tuple[Stage, ...] = (
+    "claims",
+    "figures",
+    "data",
+    "code",
+    "queries",
+    "assess",
+    "synthesis",
+    "collection",
+)
 
 
 class LLMOutput(BaseModel):
@@ -37,7 +52,11 @@ class Source(BaseModel):
 
 
 class ProviderChoice(BaseModel):
-    provider: Literal["anthropic", "openai", "google", "claude-cli"]
+    """A provider and model. Frozen: it keys the per-run client map."""
+
+    model_config = ConfigDict(frozen=True)
+
+    provider: ChoiceProvider
     model: str
 
     @property
@@ -47,5 +66,6 @@ class ProviderChoice(BaseModel):
             "openai": "OpenAI",
             "google": "Google",
             "claude-cli": "Claude Code (headless)",
+            "local": "Local (OpenAI-compatible)",
         }
         return f"{names[self.provider]} · {self.model}"

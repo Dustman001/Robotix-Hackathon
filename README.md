@@ -11,14 +11,16 @@ source (PDF page, figure, data file + sheet + cell range, or code file + lines).
   read without R). Web: self-hosted Firecrawl with SearXNG, for context and for independent
   verification of each claim.
 - Models: Anthropic, OpenAI or Google when a key and model are configured; otherwise headless
-  Claude Code (`claude -p`) with its logged-in session.
+  Claude Code (`claude -p`) with its logged-in session. Each review stage can use its own
+  provider, including a local OpenAI-compatible server (see Using a local model).
 - Supplied code is **never executed**: it is read and compared with the methods.
 
 ## Requirements
 
 - [uv](https://docs.astral.sh/uv/) and Python 3.12.
 - An LLM: Claude Code installed and logged in (`claude`, then `/login`), or an API key (see
-  Configuration). Figures need a vision-capable model (all supported providers are).
+  Configuration). Figures need a vision-capable model: the cloud providers and Claude Code are;
+  a local model usually is not, so keep the figures stage off it unless it reads images.
 - Optional, for web context: Firecrawl in Docker at `http://localhost:3002`:
   `docker compose -f D:\firecrawl\docker-compose.yaml -f D:\firecrawl\docker-compose.searxng.yaml up -d`
   (on a cold start run it twice: RabbitMQ is slow to pass its healthcheck). Without it, use
@@ -103,7 +105,7 @@ in `.env.example`. The most relevant:
 | `INVESTIGATOR_ANTHROPIC_API_KEY` / `_MODEL` (also `OPENAI`, `GOOGLE`) | — | Use that provider when both are set |
 | `INVESTIGATOR_PROVIDER_PRIORITY` | `anthropic,openai,google` | Order in which configured providers are tried |
 | `INVESTIGATOR_CLAUDE_CLI_MODEL` | `opus` | Model for headless Claude Code (no key configured) |
-| `INVESTIGATOR_LLM_CONCURRENCY` / `_PAPER_CONCURRENCY` | 4 / 2 | Parallel LLM calls / papers |
+| `INVESTIGATOR_LLM_CONCURRENCY` / `_PAPER_CONCURRENCY` | 4 / 2 | Parallel LLM calls per (provider, model) — each mapped stage provider gets its own limit; local models share `INVESTIGATOR_LOCAL_CONCURRENCY` / parallel papers |
 | `INVESTIGATOR_MAX_FIGURE_PAGES` | 12 | Figure pages sent to the vision model per paper |
 | `INVESTIGATOR_MAX_DATA_CHECKS` | 15 | Data checks per paper |
 | `INVESTIGATOR_FIRECRAWL_URL` | `http://localhost:3002` | Firecrawl API |
@@ -112,9 +114,41 @@ in `.env.example`. The most relevant:
 | `INVESTIGATOR_MAX_EXTERNAL_SOURCES_PER_PAPER` | 30 | Usable external sources per paper |
 | `INVESTIGATOR_MAX_MISMATCH_SEARCHES` | 3 | Searches for the true value of mismatched data checks |
 | `INVESTIGATOR_EXTERNAL_PROMPT_CHARS` | 6000 | Characters of each external source sent to the model |
+| `INVESTIGATOR_STAGE_PROVIDERS` | — | Per-stage providers, `stage=provider[:model]`, comma-separated |
+| `INVESTIGATOR_LOCAL_BASE_URL` / `_MODEL` / `_API_KEY` | — | Local OpenAI-compatible server for provider `local` |
+| `INVESTIGATOR_LOCAL_CONCURRENCY` | 1 | Parallel calls to the local server |
+| `INVESTIGATOR_LOCAL_SUPPORTS_IMAGES` | `false` | Allow the figures stage on the local model |
+| `INVESTIGATOR_LOCAL_STRUCTURED_OUTPUT` | `auto` | `schema`, `prompt`, or `auto` (schema, falling back to prompt) |
+| `INVESTIGATOR_LOCAL_MAX_OUTPUT_TOKENS` / `_REPAIR_ATTEMPTS` | — / 1 | Output limit / JSON repair turns |
 
 A full run of five papers makes roughly 105–135 LLM calls and 30–60 web searches; with `opus` through Claude Code expect
 30–60 minutes. `INVESTIGATOR_CLAUDE_CLI_MODEL=sonnet` is faster and cheaper.
+
+### Using a local model
+
+Each LLM stage (`claims`, `figures`, `data`, `code`, `queries`, `assess`, `synthesis`,
+`collection`) can use its own provider. A local OpenAI-compatible server can take the cheap,
+mechanical stages while a strong model keeps the judgement stages:
+
+```bash
+INVESTIGATOR_LOCAL_BASE_URL=http://127.0.0.1:1919/v1
+INVESTIGATOR_LOCAL_MODEL=gpt-oss-20b
+INVESTIGATOR_STAGE_PROVIDERS=claims=local,queries=local,data=local
+INVESTIGATOR_LLM_TIMEOUT_S=600
+```
+
+- The server is checked before any paper is read: if it doesn't answer or doesn't serve the
+  model, the run stops with exit code 2.
+- Local models are slow: raise `INVESTIGATOR_LLM_TIMEOUT_S`; `INVESTIGATOR_LOCAL_CONCURRENCY`
+  (default 1) bounds parallel calls to the server.
+- Many local servers can't constrain output to a JSON schema. In `auto` mode the first such
+  refusal switches the run to JSON-in-the-prompt, validated here, with
+  `INVESTIGATOR_LOCAL_REPAIR_ATTEMPTS` follow-up turns for an invalid reply.
+- A text-only model can't serve `figures`; the run refuses that mapping unless
+  `INVESTIGATOR_LOCAL_SUPPORTS_IMAGES=true`.
+- Paper text, data profiles and code are sent to `INVESTIGATOR_LOCAL_BASE_URL`; point it only at
+  a server you trust.
+- `index.html` lists each stage's provider and the calls and tokens per provider.
 
 ## Tests
 
@@ -122,5 +156,6 @@ A full run of five papers makes roughly 105–135 LLM calls and 30–60 web sear
 uv run ruff check . && uv run ruff format --check . && uv run mypy
 uv run pytest                                   # unit tests
 uv run pytest -m integration tests/integration  # needs a logged-in `claude` (and Papers/, Firecrawl)
+# the local-model test runs only when INVESTIGATOR_LOCAL_BASE_URL and _MODEL are set and the server answers
 ```
 

@@ -83,3 +83,127 @@ def test_external_limits_out_of_range_rejected(monkeypatch: pytest.MonkeyPatch, 
     monkeypatch.setenv(key, value)
     with pytest.raises(ValidationError):
         _settings()
+
+
+# --- per-stage providers and the local server (per-stage-providers Task 2) ---
+
+
+@pytest.fixture
+def clean_stage_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in (
+        "INVESTIGATOR_STAGE_PROVIDERS",
+        "INVESTIGATOR_LOCAL_BASE_URL",
+        "INVESTIGATOR_LOCAL_MODEL",
+        "INVESTIGATOR_LOCAL_API_KEY",
+        "INVESTIGATOR_LOCAL_CONCURRENCY",
+        "INVESTIGATOR_LOCAL_SUPPORTS_IMAGES",
+        "INVESTIGATOR_LOCAL_STRUCTURED_OUTPUT",
+        "INVESTIGATOR_LOCAL_MAX_OUTPUT_TOKENS",
+        "INVESTIGATOR_LOCAL_REPAIR_ATTEMPTS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+
+def test_stage_providers_default_empty(clean_stage_env: None) -> None:
+    assert _settings().stage_providers == {}  # EC-1
+
+
+def test_stage_providers_parsed_with_models(clean_stage_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    # AC-3, EC-4: the target splits on its first ":" only, so Ollama-style models survive
+    monkeypatch.setenv(
+        "INVESTIGATOR_STAGE_PROVIDERS", "claims=local, assess=claude-cli:opus,queries=local:qwen3:30b"
+    )
+    stages = _settings().stage_providers
+    assert {k: (v.provider, v.model) for k, v in stages.items()} == {
+        "claims": ("local", ""),
+        "assess": ("claude-cli", "opus"),
+        "queries": ("local", "qwen3:30b"),
+    }
+
+
+def test_stage_providers_unknown_stage_rejected(
+    clean_stage_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("INVESTIGATOR_STAGE_PROVIDERS", "claim=local")  # EC-2
+    with pytest.raises(ValidationError, match=r"unknown stage 'claim'.*claims, figures"):
+        _settings()
+
+
+def test_stage_providers_unknown_provider_rejected(
+    clean_stage_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("INVESTIGATOR_STAGE_PROVIDERS", "claims=ollama")  # EC-3
+    with pytest.raises(ValidationError, match=r"unknown provider 'ollama'.*claude-cli, local"):
+        _settings()
+
+
+def test_stage_providers_duplicate_rejected(clean_stage_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INVESTIGATOR_STAGE_PROVIDERS", "claims=local,claims=claude-cli")
+    with pytest.raises(ValidationError, match="listed twice"):
+        _settings()
+
+
+def test_stage_providers_missing_equals_rejected(
+    clean_stage_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("INVESTIGATOR_STAGE_PROVIDERS", "claims")
+    with pytest.raises(ValidationError, match=r"must be stage=provider\[:model\]"):
+        _settings()
+
+
+def test_local_base_url_must_be_http(clean_stage_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INVESTIGATOR_LOCAL_BASE_URL", "127.0.0.1:1919/v1")  # EC-18
+    with pytest.raises(ValidationError, match="must start with http"):
+        _settings()
+    monkeypatch.setenv("INVESTIGATOR_LOCAL_BASE_URL", "http://127.0.0.1:1919/v1/")
+    assert _settings().local_base_url == "http://127.0.0.1:1919/v1"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://user:pass@127.0.0.1:1919/v1",
+        "https://token@llm.example/v1",
+        "http://127.0.0.1:1919/v1?api_key=SECRET",  # CR-16
+        "http://127.0.0.1:1919/v1#tok=SECRET",
+    ],
+)
+def test_local_base_url_with_credentials_rejected(
+    clean_stage_env: None, monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    # CR-2: userinfo would show up in error messages, logs and the review output
+    monkeypatch.setenv("INVESTIGATOR_LOCAL_BASE_URL", url)
+    with pytest.raises(ValidationError, match="no credentials, query or fragment") as info:
+        _settings()
+    msg = str(info.value.errors()[0]["msg"])
+    assert not any(secret in msg for secret in ("pass", "token", "SECRET"))
+
+
+def test_local_defaults(clean_stage_env: None) -> None:
+    s = _settings()
+    assert (s.local_base_url, s.local_model, s.local_api_key) == ("", "", None)
+    assert s.local_concurrency == 1 and s.local_supports_images is False
+    assert s.local_structured_output == "auto" and s.local_repair_attempts == 1
+    assert s.local_max_output_tokens is None
+
+
+def test_local_api_key_is_secret(clean_stage_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INVESTIGATOR_LOCAL_API_KEY", "sk-local-secret")
+    s = _settings()
+    assert "sk-local-secret" not in repr(s) and s.api_key("local") == "sk-local-secret"
+
+
+def test_blank_local_values_from_env_example_parse(
+    clean_stage_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # a .env copied from .env.example leaves these keys blank
+    for key in (
+        "STAGE_PROVIDERS",
+        "LOCAL_BASE_URL",
+        "LOCAL_MODEL",
+        "LOCAL_API_KEY",
+        "LOCAL_MAX_OUTPUT_TOKENS",
+    ):
+        monkeypatch.setenv(f"INVESTIGATOR_{key}", "")
+    s = _settings()
+    assert s.stage_providers == {} and s.local_max_output_tokens is None and s.local_base_url == ""
