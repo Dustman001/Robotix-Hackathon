@@ -23,7 +23,7 @@ from investigator.collection import discover
 from investigator.config import Settings
 from investigator.domain import ProviderChoice
 from investigator.llm.base import LLMAuthError, LLMResponseError
-from investigator.review_graph import ReviewDeps, review_paper, run_review, trim_summary
+from investigator.review_graph import ReviewDeps, _external_all_failed, review_paper, run_review, trim_summary
 from investigator.review_models import (
     ClaimAssessment,
     DataCheckPlan,
@@ -172,6 +172,58 @@ async def test_external_search_failure_degrades(tmp_path: Path) -> None:
     assert d.external and all(x.status == "unavailable" for x in d.external)
     assert any("Every external search failed" in w for w in d.warnings)
     assert all(v.verdict == "Not independently verified" for v in d.verdicts)
+
+
+async def test_every_search_empty_flags_index(tmp_path: Path) -> None:
+    # CR-23: every search answered with no results (rate-limited engine): dossier and index both warn
+    root = tmp_path / "papers"
+    make_paper(root)
+    result = await run_review(discover(root), _deps(tmp_path, ReviewFakeLLM(), FakeWeb(results=[])), CHOICE)
+    [d] = result.dossiers
+    assert d.status == "ok" and any("returned nothing" in w for w in d.warnings)
+    assert result.run.external_all_failed is True
+    index = (tmp_path / "out" / "index.html").read_text(encoding="utf-8")
+    assert "Every external search failed or returned nothing" in index
+
+
+async def test_every_search_empty_with_local_documents_banner_names_them(tmp_path: Path) -> None:
+    # CR-27/CR-31: an outage is still flagged; the banner says external/ documents can still verify
+    root = tmp_path / "papers"
+    folder = make_paper(root)
+    (folder / "external").mkdir()
+    (folder / "external" / "notes.txt").write_text(
+        "An independent cohort replicated it. " * 40, encoding="utf-8"
+    )
+    result = await run_review(discover(root), _deps(tmp_path, ReviewFakeLLM(), FakeWeb(results=[])), CHOICE)
+    [d] = result.dossiers
+    assert any(x.origin == "local" and x.status == "ok" for x in d.external)
+    assert any("only the external/ documents can verify claims" in w for w in d.warnings)
+    assert result.run.external_all_failed is True
+    index = (tmp_path / "out" / "index.html").read_text(encoding="utf-8")
+    assert "a paper without them has no “Supported” claim" in index
+
+
+async def test_one_paper_with_web_hits_clears_the_banner(tmp_path: Path) -> None:
+    # CR-31: paper A's searches came back empty, paper B's found sources: not an outage
+    empty = await run_review(
+        discover(make_paper(tmp_path / "a").parent),
+        _deps(tmp_path / "ra", ReviewFakeLLM(), FakeWeb(results=[])),
+        CHOICE,
+    )
+    hits = await run_review(
+        discover(make_paper(tmp_path / "b").parent),
+        _deps(tmp_path / "rb", ReviewFakeLLM(), FakeWeb()),
+        CHOICE,
+    )
+    assert _external_all_failed(empty.dossiers) is True
+    assert _external_all_failed(empty.dossiers + hits.dossiers) is False
+
+
+async def test_search_with_results_does_not_flag_index(tmp_path: Path) -> None:
+    root = tmp_path / "papers"
+    make_paper(root)
+    result = await run_review(discover(root), _deps(tmp_path, ReviewFakeLLM(), FakeWeb()), CHOICE)
+    assert result.run.external_all_failed is False
 
 
 async def test_external_query_plan_failure_degrades(tmp_path: Path) -> None:
@@ -432,3 +484,26 @@ async def test_collection_summary_and_index_written(tmp_path: Path) -> None:
     assert result.summary.compared_papers == ["01_A", "02_B"]
     assert result.summary.further_evidence == ["Replication."]
     assert result.run.firecrawl_calls > 0
+
+
+async def test_approximate_check_file_status_not_verified(tmp_path: Path) -> None:
+    # CR-26/CR-32: a check that agrees only under a loose model tolerance doesn't verify its file
+    plan = DataCheckPlan(
+        checks=[
+            spec(
+                "cases",
+                op="cell",
+                cell="D2",
+                has_reported_value=True,
+                reported_value=45,
+                reported_text="45",
+                tolerance=6,
+            ),  # D2 is 41: 4 away, printed ±0.5  # fmt: skip
+        ]
+    )
+    d = await _review(tmp_path, ReviewFakeLLM(data_plan=plan))
+    assert [r.status for r in d.checks] == ["approximate"]
+    data_file = next(f for f in d.files if f.rel == "data/figure_1b_counts.csv")
+    assert data_file.status == "read" and "approximately" in data_file.note
+    cited = [c for v in d.verdicts for c in v.citations if c.kind == "data_check"]
+    assert cited and all(c.stance == "neutral" for c in cited)

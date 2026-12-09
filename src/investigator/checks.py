@@ -32,8 +32,11 @@ logger = logging.getLogger(__name__)
 CheckOp = Literal[
     "cell", "count_rows", "count", "sum", "mean", "median", "min", "max", "proportion", "expression"
 ]
-CheckStatus = Literal["match", "mismatch", "computed", "invalid", "error"]
-EXECUTED: frozenset[str] = frozenset({"match", "mismatch", "computed"})
+CheckStatus = Literal["match", "approximate", "mismatch", "computed", "invalid", "error"]
+EXECUTED: frozenset[str] = frozenset({"match", "approximate", "mismatch", "computed"})
+# A model-set tolerance this many times wider than the printed precision only shows approximate
+# agreement (CR-26): such a result is "approximate", never "match".
+APPROXIMATE_FACTOR = 10.0
 
 
 class CheckFilter(LLMOutput):
@@ -263,28 +266,52 @@ _NUMBER = re.compile(r"(\d*\.?\d+)(?:\s*(?:[eE]|[x×·*]\s*10\s*\^?)\s*([+-]?\d+
 _SUPERSCRIPTS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789-+")
 
 
-def _last_place(text: str) -> float | None:
-    """Value of one unit in the last printed place of the first number in ``text`` (CR-1):
-    "0.52" → 0.01, "4.6×10−5" → 1e-6, "45.2 %" → 0.1, "41" → 1; None when there is no number."""
+def _printed_numbers(text: str) -> list[tuple[float, float]]:
+    """Every number printed in ``text`` as (value, one unit in its last printed place):
+    "0.52" → (0.52, 0.01), "4.6×10−5" → (4.6e-5, 1e-6), "1,234" → (1234, 1)."""
     text = text.translate(_SUPERSCRIPTS).replace("−", "-").replace("–", "-")
     text = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text)  # thousands separators
-    match = _NUMBER.search(text)
-    if match is None:
-        return None
-    mantissa, exponent = match.group(1), int(match.group(2) or 0)
-    decimals = len(mantissa.split(".")[1]) if "." in mantissa else 0
-    return 10.0 ** (exponent - decimals)
+    found = []
+    for match in _NUMBER.finditer(text):
+        mantissa, exponent = match.group(1), int(match.group(2) or 0)
+        decimals = len(mantissa.split(".")[1]) if "." in mantissa else 0
+        found.append((float(mantissa) * 10.0**exponent, 10.0 ** (exponent - decimals)))
+    return found
+
+
+def _last_place(spec: CheckSpec) -> float:
+    """One unit in the last printed place of the reported number (CR-1).
+
+    The printed number is the one in ``reported_text`` that equals ``reported_value`` within its own
+    rounding, as printed or as a percentage of it ("35%" for 0.35: unit 1 × 0.01 = 0.01), so
+    labels and other numbers in the text ("Table 2: 0.52", "95% CI 1.2–3.4") are not taken for it.
+    With no such number, the value's own shortest representation is used (0.35 → 0.01, 41.0 → 1).
+    """
+    value = abs(spec.reported_value)
+    units = [
+        unit * scale
+        for number, unit in _printed_numbers(spec.reported_text)
+        for scale in (1.0, 0.01, 100.0)
+        if abs(number * scale - value) <= 0.5 * unit * scale * (1 + 1e-9)
+    ]
+    if value == 0:  # CR-28: every scale "matches" 0; a printed "0.00" means ±0.005, not ±0.00005
+        units = [
+            unit
+            for number, unit in _printed_numbers(spec.reported_text)
+            if abs(number) <= 0.5 * unit * (1 + 1e-9)
+        ]
+    if units:
+        return min(units)  # the most precise printed match ("Table 0.5: 0.52" → 0.52, not 0.5)
+    own = _printed_numbers(repr(value).removesuffix(".0"))
+    return own[0][1] if own else 1.0
 
 
 def _tolerance(spec: CheckSpec) -> float:
     if spec.tolerance > 0:
         return spec.tolerance * abs(spec.reported_value) if spec.relative_tolerance else spec.tolerance
-    # Default: half a unit of the last printed place ("0.52" → 0.005, "4.6×10−5" → 5e-7). When the
-    # text has no number, use the value's own shortest representation (41.0 → "41").
-    unit = _last_place(spec.reported_text)
-    if unit is None:
-        unit = _last_place(repr(spec.reported_value).removesuffix(".0")) or 1.0
-    return 0.5 * unit
+    # Default: half a unit of the last printed place ("0.52" → 0.005, "4.6×10−5" → 5e-7, "35%"
+    # printed for a proportion of 0.35 → 0.005).
+    return 0.5 * _last_place(spec)
 
 
 def _result(
@@ -305,9 +332,16 @@ def _result(
     reason = note
     if spec.has_reported_value:
         tol = _tolerance(spec)
+        printed = 0.5 * _last_place(spec)
         diff = abs(computed - spec.reported_value)
         status = "match" if diff <= tol + 1e-12 else "mismatch"
         reason = f"{note}; |computed − reported| = {diff:.6g} (tolerance {tol:.6g})".lstrip("; ")
+        if status == "match" and tol > APPROXIMATE_FACTOR * printed and diff > printed + 1e-12:
+            status = "approximate"
+            reason += (
+                f"; agrees only within the model-set tolerance, not within the printed precision "
+                f"(±{printed:.6g})"
+            )
     return CheckResult(
         spec=spec,
         status=status,

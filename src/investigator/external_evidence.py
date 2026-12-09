@@ -51,6 +51,7 @@ class ExternalEvidence:
     queries: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     searches: int = 0
+    empty_searches: int = 0  # searches that ran without error and returned nothing (CR-23)
 
 
 # --- independence (D-15) ---------------------------------------------------------------------
@@ -224,8 +225,12 @@ async def plan_queries(
 
 async def search_all(
     client: WebClient, queries: list[ExternalQuery], paper: PaperInput, settings: Settings
-) -> list[ExternalSource]:
-    """Run every (already capped) query; dedupe by URL; mark copies of the paper ``excluded``."""
+) -> tuple[list[ExternalSource], int]:
+    """Run every (already capped) query; dedupe by URL; mark copies of the paper ``excluded``.
+
+    Returns the sources and the number of searches that returned no results without failing: a
+    rate-limited engine answers with an empty list, not an error (CR-23).
+    """
 
     async def one(q: ExternalQuery) -> tuple[ExternalQuery, list[ExternalSource], str]:
         try:
@@ -251,7 +256,10 @@ async def search_all(
     by_url: dict[str, ExternalSource] = {}
     queues: dict[str, list[str]] = {}  # claim or check → its results' URL keys, in result order
     failed: list[ExternalSource] = []
+    empty = 0
     for q, found, error in await asyncio.gather(*(one(q) for q in queries)):
+        if not error and not found:
+            empty += 1
         if error:
             failed.append(
                 ExternalSource(
@@ -289,7 +297,7 @@ async def search_all(
             source.status, source.note, source.text = "excluded", "source limit reached", ""
         elif source.kind == "snippet":
             source.note = "search snippet only (the page could not be read)"
-    return list(by_url.values()) + failed
+    return list(by_url.values()) + failed, empty
 
 
 def _fair_share(queues: dict[str, list[str]], by_url: dict[str, ExternalSource], limit: int) -> set[str]:
@@ -349,21 +357,69 @@ async def gather_external(
             queries = []
         evidence.queries = [q.query for q in queries]
         evidence.searches = len(queries)
-        web_sources = await search_all(web, queries, paper, settings)
-        if queries and not any(s.status in ("ok", "excluded") for s in web_sources):
-            evidence.warnings.append(
-                "Every external search failed: claims could not be independently verified."
-            )
+        web_sources, evidence.empty_searches = await search_all(web, queries, paper, settings)
+        evidence.warnings.extend(_search_warnings(queries, web_sources, evidence.empty_searches, local))
     for i, source in enumerate(local + web_sources, start=1):
         source.id = f"X{i}"
     evidence.sources = local + web_sources
+    usable = [s for s in web_sources if s.status == "ok"]
+    snippets = sum(s.kind == "snippet" for s in usable)
+    if snippets:  # CR-24: a snippet alone can make a claim at most "Partially supported"
+        evidence.warnings.append(
+            f"{snippets} of {len(usable)} external web sources are search snippets only (the pages "
+            "could not be read): a snippet can make a claim at most “Partially supported”."
+        )
     logger.info(
-        "external evidence paper_id=%s queries=%d sources=%d excluded=%d failed=%d local=%d",
+        "external evidence paper_id=%s queries=%d sources=%d excluded=%d failed=%d empty=%d local=%d",
         paper.paper_id,
         len(evidence.queries),
         sum(s.status == "ok" for s in evidence.sources),
         sum(s.status == "excluded" for s in evidence.sources),
         sum(s.status == "unavailable" for s in evidence.sources),
+        evidence.empty_searches,
         len(local),
     )
     return evidence
+
+
+def _search_warnings(
+    queries: list[ExternalQuery], web_sources: list[ExternalSource], empty: int, local: list[ExternalSource]
+) -> list[str]:
+    """Dossier warnings for searches that failed or found nothing (CR-23)."""
+    if not queries:
+        return []
+    failed = sum(s.status == "unavailable" for s in web_sources)
+    has_local = any(s.status == "ok" for s in local)
+    # CR-27: with usable external/ documents, claims can still be verified from those
+    outcome = (
+        "only the external/ documents can verify claims"
+        if has_local
+        else "claims could not be independently verified"
+    )
+    if not any(s.status in ("ok", "excluded") for s in web_sources):
+        if empty == 0:
+            return [f"Every external search failed: {outcome}."]
+        return [
+            f"No external search returned results ({failed} failed, {empty} returned nothing; "
+            f"the search engine may be rate-limited): {outcome}."
+        ]
+    warnings = []
+    if empty:
+        warnings.append(
+            f"{empty} of {len(queries)} external searches returned no results "
+            "(the search engine may be rate-limited)."
+        )
+    covered = {c for s in web_sources if s.status == "ok" for c in s.claim_ids}
+    searched = list(dict.fromkeys(q.claim_id for q in queries if q.claim_id))
+    alone = [c for c in searched if c not in covered]
+    if alone and has_local:  # CR-27: say so even when external/ documents exist
+        warnings.append(
+            f"No independent web source was found for claim(s) {', '.join(alone)}: only the "
+            "external/ documents can verify them."
+        )
+    elif alone:
+        warnings.append(
+            f"No independent source was found for claim(s) {', '.join(alone)}: "
+            "they cannot be independently verified."
+        )
+    return warnings

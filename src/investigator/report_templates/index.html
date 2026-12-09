@@ -5,7 +5,7 @@
 <h1>Collection review</h1>
 <div class="meta">{{ run.papers_ok }} reviewed · {{ run.papers_failed }} failed · started {{ run.started_at }}</div>
 {% if run.web_enabled and run.web_all_failed %}<div class="warn">Every web context request failed (is Firecrawl running?). Web context is missing.</div>{% endif %}
-{% if run.web_enabled and run.external_all_failed %}<div class="warn">Every external search failed (are Firecrawl and SearXNG running?). Claims could not be independently verified, so none is “Supported”.</div>{% endif %}
+{% if run.web_enabled and run.external_all_failed %}<div class="warn">Every external search failed or returned nothing (are Firecrawl and SearXNG running, or is the search engine rate-limited?). Claims could be verified only against each paper's external/ documents, so a paper without them has no “Supported” claim.</div>{% endif %}
 {% if not run.web_enabled %}<div class="warn">Web search was disabled for this run (--no-web): claims are verified only against documents in each paper's external/ folder.</div>{% endif %}
 
 <h2>Papers</h2>

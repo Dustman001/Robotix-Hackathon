@@ -59,13 +59,14 @@ def ctx(tmp_path: Path) -> CitationContext:
     )
     invalid = executed.model_copy(update={"status": "invalid", "computed": None})
     mismatch = executed.model_copy(update={"status": "mismatch", "computed": 40.0})
+    approximate = executed.model_copy(update={"status": "approximate", "computed": 40.6})
     return CitationContext(
         paper=paper,
         pdfs={"paper.pdf": pages},
         figures={
             "FIG-p2-1": FigureResult(id="FIG-p2-1", page=2, labels=["Figure 1"], image="", observation=obs)
         },
-        checks={"c1": executed, "bad": invalid, "m1": mismatch},
+        checks={"c1": executed, "bad": invalid, "m1": mismatch, "a1": approximate},
         code_lines={"code/analysis.py": 3},
         web=[
             WebSource(id="W1", url="https://example.org/a", title="t", purpose="p", status="ok"),
@@ -244,3 +245,34 @@ def test_javascript_url_not_linked(ctx: CitationContext) -> None:
     assert href_for_url("https://ok.org/x") == "https://ok.org/x"
     c = verify(cite("web", "W2"), ctx)
     assert c is not None and c.href == ""
+
+
+def test_snippet_only_support_caps_supported_at_partial(ctx: CitationContext) -> None:
+    # plan v5 D-13 / CR-24 (user decision 2026-12-08): a search snippet alone can't make "Supported"
+    kept, _ = verify_all([cite("external", "X4", quote=EXT_QUOTE, stance="supports")], ctx)
+    assert kept[0].snippet is True
+    verdict, note = enforce_verdict("Supported", kept)
+    assert verdict == "Partially supported" and "only search snippets" in note
+    assert enforce_verdict("Partially supported", kept) == ("Partially supported", "")
+
+
+def test_page_support_keeps_supported_alongside_snippet(ctx: CitationContext) -> None:
+    kept, _ = verify_all(
+        [cite("external", "X4", quote=EXT_QUOTE, stance="supports"),
+         cite("external", "X1", quote=EXT_QUOTE, stance="supports")],
+        ctx,
+    )  # fmt: skip
+    assert [c.snippet for c in kept] == [True, False]
+    assert enforce_verdict("Supported", kept) == ("Supported", "")
+
+
+def test_local_document_support_is_not_a_snippet(ctx: CitationContext) -> None:
+    c = verify(cite("external", "X3", 1, "The score added little in our cohort too", "supports"), ctx)
+    assert c is not None and c.snippet is False
+    assert enforce_verdict("Supported", [c]) == ("Supported", "")
+
+
+def test_approximate_check_cannot_support(ctx: CitationContext) -> None:
+    # CR-26: agreement only within a loose model-set tolerance is cited as neutral, never support
+    kept, _ = verify_all([cite("data_check", "a1", stance="supports")], ctx)
+    assert kept[0].stance == "neutral" and "(approximate)" in kept[0].quote

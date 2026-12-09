@@ -98,7 +98,19 @@ def test_relative_tolerance(paper: PaperInput) -> None:
         tolerance=0.05,
         relative_tolerance=True,
     )
-    assert [r.status for r in run(paper, ok, bad)] == ["match", "mismatch"]
+    tight = spec(
+        "C4",
+        op="cell",
+        cell="C3",
+        has_reported_value=True,
+        reported_value=1562.3,
+        reported_text="1562.3",  # printed precision ±0.05; ±0.31 is within 10× of it
+        tolerance=0.0002,  # relative: ±0.31; computed 1562 is 0.3 away, outside the printed rounding
+        relative_tolerance=True,
+    )
+    # 1562 is within 5 % of 1600 but 38 away from it: plan v5 / CR-26 (user decision 2026-12-08)
+    # makes agreement that holds only under a tolerance > 10× the printed precision "approximate"
+    assert [r.status for r in run(paper, ok, bad, tight)] == ["approximate", "mismatch", "match"]
 
 
 def test_xlsx_sheet_and_header(paper: PaperInput) -> None:
@@ -165,6 +177,9 @@ def test_duplicate_id_invalid(paper: PaperInput) -> None:
     ("text", "value", "expected"),
     [
         # CR-1: half a unit of the last printed place, whatever the typesetting
+        ("0.00", 0, 0.005),  # CR-28: a printed zero keeps its own precision
+        ("0", 0, 0.5),
+        ("r = 0.0", 0, 0.05),
         ("4.6×10−5", 4.6e-5, 5e-7),
         ("4.6x10^-5", 4.6e-5, 5e-7),
         ("4.6e-5", 4.6e-5, 5e-7),
@@ -177,6 +192,16 @@ def test_duplicate_id_invalid(paper: PaperInput) -> None:
         ("", 0.52, 0.005),
         ("", 4.6e-5, 5e-7),
         ("", 41.0, 0.5),
+        # CR-1 (round 4): a fraction printed as a percent, and texts with other numbers in them
+        ("35%", 0.35, 0.005),
+        ("35%", 35, 0.5),
+        ("45.2 %", 0.452, 0.0005),
+        ("Table 2: 0.52", 0.52, 0.005),
+        ("Table 0.5: 0.52", 0.52, 0.005),
+        ("95% CI 1.2–3.4", 1.2, 0.05),
+        ("12 (SD 3.4)", 12, 0.5),
+        ("−0.5", -0.5, 0.05),
+        ("n/a", 0.35, 0.005),
     ],
 )
 def test_default_tolerance_from_printed_precision(text: str, value: float, expected: float) -> None:
@@ -213,3 +238,62 @@ def test_recursion_within_length_limit_is_contained(paper: PaperInput) -> None:
     # 249 nested unary minus signs fit in 500 chars; whatever Python does, execute must not raise
     [r] = run(paper, spec("neg", op="expression", expression="-" * 249 + "1"))
     assert r.status in {"computed", "invalid", "error"}
+
+
+def test_percent_printed_proportion_mismatch_not_hidden(paper: PaperInput) -> None:
+    # CR-1: the prompt's own example "35%" for a proportion. 1 of 3 genes (0.33) is not 0.35 ± 0.005
+    # (the old ±0.5 made it match); 2 of 3 (0.667) is "67%" and still matches.
+    results = run(
+        paper,
+        spec("p", file="data/author.xlsx", sheet="Table S2", op="proportion",
+             filters=[CheckFilter(column="mutated", op=">", value="30")],
+             has_reported_value=True, reported_value=0.35, reported_text="35%"),
+        spec("q", file="data/author.xlsx", sheet="Table S2", op="proportion",
+             filters=[CheckFilter(column="mutated", op=">", value="20")],
+             has_reported_value=True, reported_value=0.67, reported_text="67%"),
+    )  # fmt: skip
+    assert results[0].computed == pytest.approx(1 / 3) and results[0].status == "mismatch"
+    assert results[1].computed == pytest.approx(2 / 3) and results[1].status == "match"
+
+
+def test_loose_model_tolerance_is_approximate_not_match(paper: PaperInput) -> None:
+    # CR-26: the live case: reported "2.60" (±0.005), model tolerance 0.5, computed 2.4 is 0.2 away
+    loose = spec(
+        "o",
+        op="expression",
+        expression="2.4",
+        has_reported_value=True,
+        reported_value=2.6,
+        reported_text="2.60",
+        tolerance=0.5,
+    )
+    within_print = spec(
+        "w",
+        op="expression",
+        expression="2.603",
+        has_reported_value=True,
+        reported_value=2.6,
+        reported_text="2.60",
+        tolerance=0.5,
+    )
+    narrow = spec("n", op="expression", expression="2.62", has_reported_value=True,
+                  reported_value=2.6, reported_text="2.60", tolerance=0.03)  # fmt: skip
+    results = run(paper, loose, within_print, narrow)
+    assert [r.status for r in results] == ["approximate", "match", "match"]
+    assert "not within the printed precision" in results[0].reason
+
+
+def test_approximate_boundary_is_strictly_more_than_ten_times(paper: PaperInput) -> None:
+    # CR-32: tolerance exactly 10× the printed precision (±0.005 × 10 = 0.05) still gives "match"
+    at = spec(
+        "b",
+        op="expression",
+        expression="2.64",
+        has_reported_value=True,
+        reported_value=2.6,
+        reported_text="2.60",
+        tolerance=0.05,
+    )
+    over = spec("o", op="expression", expression="2.64", has_reported_value=True,
+                reported_value=2.6, reported_text="2.60", tolerance=0.051)  # fmt: skip
+    assert [r.status for r in run(paper, at, over)] == ["match", "approximate"]

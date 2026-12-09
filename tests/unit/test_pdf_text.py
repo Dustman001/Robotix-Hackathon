@@ -62,6 +62,19 @@ def test_render_failure_becomes_pdf_error(tmp_path: Path, monkeypatch: pytest.Mo
         render_page_png(pdf, 1, 72)
 
 
+def test_png_encode_failure_becomes_pdf_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # CR-25: the encode branch of the CR-4 fix
+    from PIL import Image
+
+    def broken_save(self: object, *args: object, **kw: object) -> None:
+        raise OSError("encoder error -2")
+
+    pdf = write_pdf(tmp_path / "p.pdf", ["Figure 1. A caption"])
+    monkeypatch.setattr(Image.Image, "save", broken_save)
+    with pytest.raises(PdfError, match="could not encode page 1"):
+        render_page_png(pdf, 1, 72)
+
+
 def test_corrupt_pdf_raises(tmp_path: Path) -> None:
     bad = tmp_path / "bad.pdf"
     bad.write_bytes(b"not a pdf at all")

@@ -405,6 +405,9 @@ async def _data(work: _Work, claims: list[Claim], deps: ReviewDeps) -> tuple[lis
             status, note = "failed", f"{sum(r.status == 'mismatch' for r in mine)} check(s) did not match"
         elif any(r.status == "match" for r in mine):
             status, note = "verified", f"{sum(r.status == 'match' for r in mine)} check(s) matched"
+        elif any(r.status == "approximate" for r in mine):
+            n = sum(r.status == "approximate" for r in mine)
+            status, note = "read", f"{n} check(s) agreed only approximately (CR-26)"
         else:
             status, note = "read", "profiled; no reported value checked against it"
         work.files[f.rel] = _status(f, status, note)
@@ -745,9 +748,13 @@ def build_collection_graph(deps: ReviewDeps) -> Any:
 
 
 def _external_all_failed(dossiers: list[Dossier]) -> bool:
-    """Searches ran and none of them returned anything (Firecrawl or SearXNG down)."""
-    web = [x for d in dossiers for x in d.external if x.origin == "web"]
-    return bool(web) and all(x.status == "unavailable" for x in web)
+    """Searches ran and none of them, for any paper, found anything: Firecrawl or SearXNG down, or
+    the engine answering every search with no results (rate-limited, CR-23). One paper's web hits
+    clear the flag (CR-31); the banner says papers with external/ documents can still be verified."""
+    searched = [d for d in dossiers if d.external_searches]
+    return bool(searched) and not any(
+        x.status in ("ok", "excluded") for d in searched for x in d.external if x.origin == "web"
+    )
 
 
 @dataclass

@@ -5,7 +5,8 @@ A citation survives only if the code can confirm its location:
 * ``paper`` — the quote is found verbatim (whole words, ≥ 4 words; ``quotes.evidence_span``) on the
   cited page of a PDF of the paper; if it is on another page, the page is corrected.
 * ``figure`` — the id names a figure page the vision model actually read.
-* ``data_check`` — the id names a check that was executed (match / mismatch / computed).
+* ``data_check`` — the id names a check that was executed (match / approximate / mismatch /
+  computed); an approximate check is always cited as neutral (CR-26).
 * ``code`` — ``ref`` is ``<code file>:<start>-<end>`` and the lines exist.
 * ``external`` — the id names an independent source (search result or ``external/`` document)
   with status ``ok``, and the quote is found verbatim in its retrieved text (on the cited page of
@@ -44,6 +45,7 @@ from investigator.review_models import (
 _CODE_REF_RE = re.compile(r"^(?P<file>.+?):(?P<start>\d+)(?:-(?P<end>\d+))?$")
 CANNOT: Verdict = "Cannot be assessed"
 NIV: Verdict = "Not independently verified"
+PARTIAL: Verdict = "Partially supported"
 INTERNAL_KINDS = frozenset({"paper", "figure", "data_check", "code"})
 
 
@@ -202,7 +204,13 @@ def _external(c: LLMCitation, ctx: CitationContext) -> Citation | None:
         snippet = " · search snippet" if source.kind == "snippet" else ""
         label, href = f"{source.id} · {host}{snippet}", href_for_url(source.url)
     return Citation(
-        kind="external", paper_id=ctx.paper.paper_id, label=label, href=href, quote=shown, stance=c.stance
+        kind="external",
+        paper_id=ctx.paper.paper_id,
+        label=label,
+        href=href,
+        quote=shown,
+        stance=c.stance,
+        snippet=source.origin != "local" and source.kind == "snippet",
     )
 
 
@@ -222,10 +230,13 @@ def verify(c: LLMCitation, ctx: CitationContext) -> Citation | None:
     if found is None:
         return None
     stance = c.stance
-    if c.kind == "data_check" and stance == "contradicts":
-        # A check contradicts a claim only when it did not match the reported value (plan D-13).
+    if c.kind == "data_check":
         result = ctx.checks.get(c.ref.strip())
-        stance = "contradicts" if result is not None and result.status == "mismatch" else "neutral"
+        if stance == "contradicts":
+            # A check contradicts a claim only when it did not match the reported value (plan D-13).
+            stance = "contradicts" if result is not None and result.status == "mismatch" else "neutral"
+        elif result is not None and result.status == "approximate":
+            stance = "neutral"  # agreement only within a loose model-set tolerance (CR-26)
     if c.kind == "web":
         stance = "neutral"  # context pages never support or contradict (D-13)
     return found.model_copy(update={"stance": stance})
@@ -250,7 +261,9 @@ def verify_all(citations: list[LLMCitation], ctx: CitationContext) -> tuple[list
 def enforce_verdict(verdict: Verdict, kept: list[Citation]) -> tuple[Verdict, str]:
     """Apply the verdict rule (plan D-13) to verified citations; returns the verdict and why it changed.
 
-    * "Supported" / "Partially supported": ≥ 1 ``external`` citation with stance ``supports``.
+    * "Supported" / "Partially supported": ≥ 1 ``external`` citation with stance ``supports``;
+      "Supported" needs one that is not a search snippet, else it becomes "Partially supported"
+      (plan v5, D-13 / CR-24: a snippet is ~200 characters the engine returned, no page was read).
     * "Not supported": ≥ 1 non-web citation with stance ``contradicts`` (a data check only when it
       mismatched — enforced in ``verify``).
     * "Not independently verified": ≥ 1 internal citation (paper, figure, data check, code).
@@ -262,7 +275,13 @@ def enforce_verdict(verdict: Verdict, kept: list[Citation]) -> tuple[Verdict, st
         return verdict, ""
     internal = any(c.kind in INTERNAL_KINDS for c in kept)
     if verdict in ("Supported", "Partially supported"):
-        if any(c.kind == "external" and c.stance == "supports" for c in kept):
+        backing = [c for c in kept if c.kind == "external" and c.stance == "supports"]
+        if verdict == "Supported" and backing and all(c.snippet for c in backing):
+            return PARTIAL, (
+                "Model verdict “Supported” changed to “Partially supported”: only search snippets "
+                "support it (the pages could not be read)."
+            )
+        if backing:
             return verdict, ""
         reason = "no verified independent external source supports it"
     elif verdict == "Not supported":

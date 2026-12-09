@@ -47,10 +47,17 @@ def _is_public_ip(value: str) -> bool:
 
 async def url_allowed(url: str) -> bool:
     """SSRF guard: http(s) only, a real public hostname that doesn't resolve to a private address."""
+    # CR-30: Python and WHATWG parsers (Firecrawl's Node engines, browsers) must agree on the host.
+    # "http://127.0.0.1\@evil.com/" is evil.com to urlsplit but 127.0.0.1 to WHATWG, which reads
+    # "\" as "/"; urlsplit also silently drops tabs and newlines. Reject both, and any userinfo.
+    if any(c == "\\" or ord(c) <= 0x20 or ord(c) == 0x7F for c in url):
+        return False
     try:
         parts = urlsplit(url)
         port = parts.port  # raises ValueError for "x.org:abc" or ":99999" (CR-2)
     except ValueError:
+        return False
+    if parts.username is not None or parts.password is not None:
         return False
     if parts.scheme not in ("http", "https") or not parts.hostname:
         return False
@@ -66,7 +73,8 @@ async def url_allowed(url: str) -> bool:
         addresses = await asyncio.wait_for(
             resolve_host(host, port or (443 if parts.scheme == "https" else 80)), timeout=DNS_TIMEOUT_S
         )
-    except (OSError, TimeoutError):
+    except (OSError, TimeoutError, ValueError):
+        # ValueError: UnicodeError from IDNA for hosts like "a..b.com" or a label > 63 chars (CR-2)
         return False
     return bool(addresses) and all(_is_public_ip(a.split("%")[0]) for a in addresses)
 
@@ -74,6 +82,14 @@ async def url_allowed(url: str) -> bool:
 async def resolve_host(host: str, port: int) -> set[str]:
     infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
     return {str(info[4][0]) for info in infos}
+
+
+def _host(url: str) -> str:
+    """The URL's host for logging; never raises (CR-2: "http://[::1/x" makes ``hostname`` raise)."""
+    try:
+        return urlsplit(url).hostname or ""
+    except ValueError:
+        return "(malformed url)"
 
 
 def normalize_url(url: str) -> str:
@@ -137,7 +153,7 @@ class FirecrawlClient:
         Raises ``SearchError`` when Firecrawl fails; the caller records the source as unavailable.
         """
         if not await url_allowed(url):
-            logger.info("scrape skipped: disallowed url host=%s", urlsplit(url).hostname)
+            logger.info("scrape skipped: disallowed url host=%r", _host(url))
             return None
         payload = {"url": url, "formats": ["markdown"], "onlyMainContent": True}
         body = await self._post_with_retry("/v1/scrape", payload)
@@ -180,7 +196,7 @@ class FirecrawlClient:
         url = str(item.get("url") or "")
         if not url or not await url_allowed(url):
             if url:
-                logger.info("dropping disallowed evidence url host=%s", urlsplit(url).hostname)
+                logger.info("dropping disallowed evidence url host=%r", _host(url))
             return None
         metadata = item.get("metadata") or {}
         status = metadata.get("statusCode") if isinstance(metadata, dict) else None

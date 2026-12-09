@@ -280,3 +280,127 @@ Claims C6 and C7 got 0 external sources: their 4 queries returned no results at 
 
 ### Next step
 `/validate paper-review`, then `/review-code paper-review` (Delta mode).
+
+## Fix round 4 (2026-12-08)
+
+**Mode**: Fix (round 4) · **Branch**: feature/investigator — HEAD 746a489 (round 3 committed and pushed at the user's request) + uncommitted changes · **Status**: COMPLETE WITH BLOCKERS (live LLM checks not run: Claude Code usage limit)
+Source: `code-review-report.md` 2026-12-08 11:05 (CHANGES REQUESTED). Scope:
+- the blocking **CR-1** and **CR-2**;
+- **CR-23**, recommended in that report for this round;
+- **CR-25** (one missing test).
+
+CR-5–CR-22 and CR-24 stay open (MEDIUM/LOW, non-blocking). CR-24 needs a plan decision on whether snippet-only support may give "Supported".
+
+| Item | Change | Evidence it's fixed |
+|---|---|---|
+| CR-1 percent / multi-number reported text | `_printed_numbers` (`checks.py:266`) lists every printed number with its last-place unit. `_last_place` (`:279`) uses only a number that equals `reported_value` within its own rounding, as printed, ×0.01 (a fraction printed as a percent) or ×100. Of several matches it takes the most precise (`:295`). With none, it uses the value's own digits. `_tolerance` `:300` | `test_default_tolerance_from_printed_precision` +9 cases (`test_checks.py:182`): `35%`/0.35 → 0.005 (was 0.5); `Table 2: 0.52` → 0.005 (was 0.5); `95% CI 1.2–3.4`/1.2 → 0.05; `Table 0.5: 0.52` → 0.005. `test_percent_printed_proportion_mismatch_not_hidden` (`:228`): a computed 1/3 against "35%" is a mismatch, and 2/3 against "67%" matches |
+| CR-2 unclosed `[` raised in the log line after the guard | `_host` (`firecrawl.py:79`) never raises; used in both log lines (`:148`, `:191`) | `test_scrape_malformed_url_returns_none[http://[::1/x, http://[abc/, :99999]` (`test_firecrawl.py:172`); `test_result_with_unclosed_bracket_dropped_not_raised` (`:180`); `test_url_guard_rejects_private_and_non_http[http://[::1/x]`; `test_malformed_readme_link_skipped_with_real_client` (`test_web_context.py:94`, real `FirecrawlClient` through `gather_paper`). Run against the previous `firecrawl.py` (`git stash`), 4 of these failed; with the fix all pass |
+| CR-23 empty searches silent | `search_all` counts searches that returned nothing without an error (`external_evidence.py:228,262`) → `ExternalEvidence.empty_searches` (`:54`). `_search_warnings` (`:378`): all empty → "No external search returned results (N failed, M returned nothing; the search engine may be rate-limited)" (`:389`); some empty → "M of N external searches returned no results"; and "No independent source was found for claim(s) …" (`:404`) for each searched claim left without an `ok` source when there's no local evidence. The index flag `_external_all_failed` (`review_graph.py:747`) is now set when searches ran and none found anything, so all-empty counts too; the banner text says "failed or returned nothing" (`index.html:8`). The log line gains `empty=` | `test_all_searches_empty_warns_not_failed` (`test_external_evidence.py:219`), `test_some_searches_empty_names_claims_without_sources` (`:232`), `test_every_search_empty_flags_index` (`test_review_graph.py:177`: dossier warning + run flag + index banner), `test_search_with_results_does_not_flag_index` (`:189`); existing `test_search_failure_marks_query_unavailable`, `test_external_search_failure_degrades` and `test_index_warns_when_external_search_failed` still pass |
+| CR-25 PNG-encode branch untested | — | `test_png_encode_failure_becomes_pdf_error` (`test_pdf_text.py:65`) |
+
+Files changed in this round: `src/investigator/checks.py`, `external_evidence.py`, `firecrawl.py`, `review_graph.py`, `report_templates/index.html`, `tests/unit/test_checks.py`, `test_external_evidence.py`, `test_firecrawl.py`, `test_pdf_text.py`, `test_review_graph.py`, `test_web_context.py`.
+
+Existing tests changed:
+- `test_scrape_malformed_port_returns_none` became `test_scrape_malformed_url_returns_none`, parametrised. Its original case (`:99999`) is kept, and the two bracket cases from CR-2 are added. No assertion was loosened.
+- `search_all` now returns `(sources, empty)`. Its only caller is `gather_external`; no test calls it directly.
+
+### Validation commands (round 4)
+| Level | Command | Exit | Result | Notes |
+|---|---|---|---|---|
+| 1 | `uv run ruff check . ; uv run ruff format --check . ; uv run mypy` | 0 / 0 / 0 | PASS | 67 files formatted; 26 source files |
+| 2 | `uv run pytest -q` | 0 | 330 passed / 0 failed / 5 deselected | +20 vs round 3 (310) |
+| 3 | `uv run pytest -m integration -q -rs` | 1 | 4 passed; `test_review_live` **NOT RUN — environment** | The live test got exit 2 from `cli.main`: "Claude Code usage limit reached" (`LLMUsageLimitError`, handled as designed: run aborted, exit 2). The other 4 tests (Firecrawl + SearXNG) passed |
+| 4 step 2 | `uv run investigator review Papers --out review-output` | 2 | **NOT RUN — environment** | same usage limit, at 12:06; no dossier written. Re-run both once the limit resets |
+| 4 steps 5, 9 | browser checks | — | NEEDS HUMAN | as before |
+
+### Blocked
+| Task / command | Error | Tried | Needed to unblock |
+|---|---|---|---|
+| Level 3 `test_review_live`, Level 4 full review | `LLMUsageLimitError`: Claude Code usage limit reached | one run each; not retried (the limit doesn't clear by retrying) | re-run `uv run pytest -m integration -q -rs` and the Level 4 review after the usage limit resets (or with an API key configured) |
+
+### Next step
+`/validate paper-review` after the usage limit resets, so that Level 3 and Level 4 run; then `/review-code paper-review`.
+
+## Fix round 5 (2026-12-08)
+
+**Mode**: Fix (round 5) · **Branch**: feature/investigator — HEAD 746a489 + uncommitted changes · **Status**: COMPLETE
+Source: `code-review-report.md` 2026-12-08 14:20 (CHANGES REQUESTED). The user approved the four recommendations, 2026-12-08: "go with your recommendations":
+- 1a: snippet-only support is capped at "Partially supported", and the dossier counts snippets (CR-24).
+- 2a: agreement only under a model tolerance more than 10× the printed precision is "approximate" and can't back a verdict (CR-26).
+- 3a: fix CR-2, CR-26 and CR-27; **CR-5 – CR-22 are DEFERRED by the user** as follow-ups.
+- 4a: after approval, push `feature/investigator` and create `main` from it.
+
+Plan updated to **v5** (change-log row 5, D-13 row) for 1a and 2a.
+
+| Item | Change | Evidence it's fixed |
+|---|---|---|
+| CR-2 IDNA `UnicodeError` from `getaddrinfo` | `url_allowed` catches `ValueError` (`UnicodeError` is one) around the resolution step (`firecrawl.py:69`) | `test_url_guard_rejects_private_and_non_http` gains `a..b.com`, a 70-character label, a soft hyphen and a fullwidth dot (`test_firecrawl.py:144`); `test_malformed_readme_link_skipped_with_real_client[https://a..b.com/x]` (`test_web_context.py:95`, real client through `gather_paper`). The module's fake DNS now IDNA-encodes like `getaddrinfo` (`test_firecrawl.py:18`). Without the fix (`git stash` of `firecrawl.py`) these tests fail |
+| CR-24 snippet-only support (decision 1a) | `Citation.snippet` (`review_models.py:165`) is set for web snippet sources (`citations.py:212`). `enforce_verdict`: "Supported" backed only by snippets → "Partially supported" with a note (`citations.py:280`). The dossier warns "N of M external web sources are search snippets only…" (`external_evidence.py:366`) | `test_snippet_only_support_caps_supported_at_partial`, `test_page_support_keeps_supported_alongside_snippet`, `test_local_document_support_is_not_a_snippet` (`test_citations.py:250-273`); `test_snippet_sources_counted_in_warning` (`test_external_evidence.py:276`). Live: "11 of 15 external web sources are search snippets only"; the one "Partially supported" verdict rests on two read pages (nature.com, medscape.com) |
+| CR-26 loose model tolerance (decision 2a) | New status `approximate` (`checks.py:35-39`): a match only within a tolerance more than `APPROXIMATE_FACTOR` (10) × the printed precision, and outside the printed precision (`:334`), with a reason. Data-check citations of an approximate result are neutral (`citations.py:237`). The data-file status says "agreed only approximately" (`review_graph.py:408`). A badge colour is added (`_base.html:22`) | `test_loose_model_tolerance_is_approximate_not_match` (`test_checks.py:255`): the live case 2.60 / tol 0.5 is `approximate`; within the printed precision, or with a tolerance ≤ 10×, it is `match`. `test_approximate_check_cannot_support` (`test_citations.py:274`). Live: check "2.60" is now `approximate` |
+| CR-27 warnings ignore `external/` | `_search_warnings`: with usable local documents the all-failed/all-empty message says "only the external/ documents can verify claims" (`external_evidence.py:392`). Claims without a web source are named even when local documents exist ("No independent web source was found…", `:417`). `_external_all_failed` skips papers with usable local documents (`review_graph.py:757`) | `test_empty_searches_with_local_documents_say_so` (`test_external_evidence.py:250`), `test_claims_without_web_source_named_even_with_local_documents` (`:263`), `test_every_search_empty_with_local_documents_no_banner` (`test_review_graph.py:189`) |
+
+**Existing test changed**: `test_relative_tolerance` (`test_checks.py:83`).
+- Its within-5 % case (1562 against a reported 1600, ±80, printed precision ±0.5) now expects `approximate` instead of `match`. This is the behaviour change the user approved (decision 2a, plan v5 row 5).
+- The mismatch case is unchanged.
+- A tight relative tolerance (±0.31) is added and must still be `match`, so the relative-tolerance path keeps a `match` assertion.
+
+Not done: CR-28 and CR-29 (LOW, non-blocking; not in decision 3a).
+
+Files changed in this round:
+- `src/investigator/checks.py`, `citations.py`, `external_evidence.py`, `firecrawl.py`, `review_graph.py`, `review_models.py`, `report_templates/_base.html`;
+- `tests/unit/test_checks.py`, `test_citations.py`, `test_external_evidence.py`, `test_firecrawl.py`, `test_review_graph.py`, `test_web_context.py`;
+- `ai-tasks/paper-review/plan.md` (v5).
+
+### Validation commands (round 5)
+| Level | Command | Exit | Result | Notes |
+|---|---|---|---|---|
+| 1 | `uv run ruff check . ; uv run ruff format --check . ; uv run mypy` | 0 / 0 / 0 | PASS | |
+| 2 | `uv run pytest -q` | 0 | 344 passed / 0 failed / 5 deselected | +14 vs round 4 |
+| 3 | `uv run pytest -m integration -q -rs` | 1 → 0 | 4 passed, then `test_firecrawl_live.py::test_live_search_returns_sources` alone: 1 passed | In the full run that live search returned no results ("expected at least one source"). SearXNG logged 5 rate-limit suspensions ("unusual traffic") in the 20 minutes around it. Re-run alone it passed (2.8 s). It's a test from the earlier feature on code unchanged in this round (the guard only changed for `ValueError`); this is the external engine's rate limit, which CR-23 now reports in dossiers. `test_review_live` (real Claude Code) passed |
+| 4 step 2 | `uv run investigator review Papers --out review-output` | 0 | PASS | 1 paper ok |
+| 4 steps 3, 4, 6, 8 | scratchpad `l4check.py` | 0 | PASS | 7 claims, 139 words; 18/18 paper citations; 1 correction; 0 violations; 4 copies excluded (PubMed, Stanford PDF, 2 NEJM DOI pages); X15 (`nejm.org/…NEJMoa0801869`, Lyssenko 2008) is a different paper, correctly kept |
+| 4 steps 5, 9 | browser checks | — | NEEDS HUMAN | step 9 now has a "Partially supported" claim (C7) with two external page citations to check |
+
+### Next step
+`/validate paper-review`, then `/review-code paper-review`.
+
+## Fix round 6 (2026-12-08)
+
+**Mode**: Fix (round 6) · **Branch**: feature/investigator — HEAD 746a489 + uncommitted changes · **Status**: COMPLETE
+Source: `code-review-report.md` (re-run after fix round 5, CHANGES REQUESTED).
+- Blocking: CR-30.
+- Recommended, small and in this round: CR-31, CR-28, CR-32, CR-34 and CR-35.
+- Not done:
+  - CR-33 (approximate cut-off) follows the user-approved plan v5 wording; tightening it is a plan decision for the user.
+  - CR-29 (LOW, helper duplication).
+  - CR-5 – CR-22 (deferred by the user).
+
+| Item | Change | Evidence it's fixed |
+|---|---|---|
+| CR-30 SSRF bypass via `\` / userinfo (HIGH) | `url_allowed` rejects any URL containing `\`, whitespace or control characters (`firecrawl.py:53`), or userinfo (`:60`). WHATWG parsers read `\` as `/`, and `urlsplit` drops tabs and newlines, so both parsers now agree on the host | `test_url_guard_rejects_private_and_non_http` gains the four `\@evil.com` forms (127.0.0.1, localhost, redis:6379, 169.254.169.254), two userinfo forms, a space, a tab and DEL (`test_firecrawl.py:148-157`). `test_scrape_backslash_url_never_reaches_firecrawl` (`:170`). `test_url_guard_accepts_public_https` keeps percent-encoded forms allowed. With `HEAD`'s `firecrawl.py`, 9 of these fail |
+| CR-31 banner for mixed papers (round-5 regression) | Outage detection covers every searched paper again (`review_graph.py:754`); one paper's web hits clear it. The banner's second sentence now holds in both cases: "Claims could be verified only against each paper's external/ documents, so a paper without them has no “Supported” claim." (`index.html:8`) | `test_one_paper_with_web_hits_clears_the_banner` (`test_review_graph.py:206`); `test_every_search_empty_with_local_documents_banner_names_them` (`:189`, replaces round 5's `…_no_banner`, which asserted the regression) |
+| CR-28 printed zero | For value 0 only the ×1 scale counts (`checks.py:297`) | `test_default_tolerance_from_printed_precision` gains ("0.00", 0, 0.005), ("0", 0, 0.5) and ("r = 0.0", 0, 0.05) (`test_checks.py:180`) |
+| CR-32 test gaps | — | `test_relative_tolerance`'s tight case now reports "1562.3" with relative 0.0002, so the computed value 1562 is 0.3 away: a real non-zero match. `test_approximate_boundary_is_strictly_more_than_ten_times` (`test_checks.py:286`). `test_approximate_check_file_status_not_verified` (`test_review_graph.py:489`): file status `read` with the "approximately" note, and the data citation is neutral |
+| CR-34 log injection | `host=%r` (`firecrawl.py:156,199`) | by inspection; the log format only |
+| CR-35 docstring | `citations.py:8` lists `approximate` | — |
+
+Existing tests changed:
+- `test_every_search_empty_with_local_documents_no_banner` became `…_banner_names_them`. It is a round-5 test that asserted the CR-31 regression (no banner), so it now asserts the corrected behaviour.
+- `test_relative_tolerance`'s round-5 `tight` case is now a real non-zero match (CR-32).
+
+Files changed in this round:
+- `src/investigator/firecrawl.py`, `checks.py`, `citations.py`, `review_graph.py`, `report_templates/index.html`;
+- `tests/unit/test_firecrawl.py`, `test_checks.py`, `test_review_graph.py`.
+
+### Validation commands (round 6)
+| Level | Command | Exit | Result | Notes |
+|---|---|---|---|---|
+| 1 | `uv run ruff check . ; uv run ruff format --check . ; uv run mypy` | 0 / 0 / 0 | PASS | |
+| 2 | `uv run pytest tests/unit -q` | 0 | 360 passed / 0 failed | +16 vs round 5 |
+| 3 | `uv run pytest -m integration -q -rs` | 0 | 5 passed, 0 skipped (177 s) | The usage limit has reset; real Claude Code, Firecrawl + SearXNG |
+| 4 step 2 | `uv run investigator review Papers --out review-output` | 0 | PASS | 1 paper ok |
+| 4 steps 3, 4, 6, 8 | scratchpad `l4check.py` | 0 | PASS | 6 claims, 134 words; 18/18 paper citations; 1 correction; 0 violations; 12 queries, 21 ok, 4 excluded. Warning: "13 of 21 external web sources are search snippets only". C6 is "Partially supported" from a read page (nature.com, not a snippet). All 7 checks with reported values are `match`. No index banner (searches found sources) |
+| 4 steps 5, 9 | browser checks | — | NEEDS HUMAN | as before |
+
+### Next step
+`/validate paper-review`, then `/review-code paper-review`.

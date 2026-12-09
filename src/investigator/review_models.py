@@ -162,6 +162,7 @@ class Citation(BaseModel):
     page: int = 0  # PDF page for paper/figure/external-PDF citations, 0 otherwise
     verified: bool = True
     stance: Stance = "neutral"
+    snippet: bool = False  # external citation verified against a search snippet only (CR-24)
 
 
 class Claim(BaseModel):

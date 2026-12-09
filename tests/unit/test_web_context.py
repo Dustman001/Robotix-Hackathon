@@ -1,10 +1,13 @@
+import asyncio
 from pathlib import Path
 
+import httpx
+import pytest
 from review_fixtures import make_paper
 
 from investigator.collection import PaperInput, discover
 from investigator.domain import Source
-from investigator.firecrawl import SearchError
+from investigator.firecrawl import FirecrawlClient, SearchError
 from investigator.web_context import all_failed, gather_collection, gather_paper
 
 TEXT = "Supplementary methods. " * 50
@@ -87,6 +90,18 @@ async def test_localhost_link_skipped(tmp_path: Path) -> None:
         _paper(tmp_path, [("Supplement", "http://localhost:8000/supp")]), web, max_scrapes=3, min_chars=100
     )
     assert sources[0].status == "skipped" and sources[0].text == ""
+
+
+@pytest.mark.parametrize("url", ["http://[::1/x", "https://a..b.com/x"])
+async def test_malformed_readme_link_skipped_with_real_client(tmp_path: Path, url: str) -> None:
+    # CR-2: an unclosed IPv6 bracket in a README link loses that link only; the paper isn't failed
+    paper = _paper(tmp_path, [("Supplementary data", url)])
+    async with httpx.AsyncClient(timeout=5) as http:
+        client = FirecrawlClient("http://firecrawl.invalid", http, asyncio.Semaphore(1),
+                                 max_source_chars=1000, min_source_chars=100)  # fmt: skip
+        sources = await gather_paper(paper, client, max_scrapes=3, min_chars=100)
+    # (the corrections search fails here: no Firecrawl server; that source is "unavailable")
+    assert [s.status for s in sources if s.url == url] == ["skipped"]
 
 
 async def test_short_page_unavailable(tmp_path: Path) -> None:

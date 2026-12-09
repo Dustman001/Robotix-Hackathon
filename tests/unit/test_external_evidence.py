@@ -216,6 +216,75 @@ async def test_search_failure_marks_query_unavailable(tmp_path: Path) -> None:
     assert any("Every external search failed" in w for w in ev.warnings)
 
 
+async def test_all_searches_empty_warns_not_failed(tmp_path: Path) -> None:
+    # CR-23: a rate-limited engine answers with no results, not an error; say so
+    ev = await gather_external(
+        _paper(tmp_path), _claims(), [],
+        llm=QueryLLM(_plan(("C1", "", "q1"), ("C2", "", "q2"))), web=SearchWeb(), settings=_settings(),
+    )  # fmt: skip
+    assert ev.empty_searches == 2 and ev.sources == []
+    assert ev.warnings == [
+        "No external search returned results (0 failed, 2 returned nothing; the search engine may be "
+        "rate-limited): claims could not be independently verified."
+    ]
+
+
+async def test_some_searches_empty_names_claims_without_sources(tmp_path: Path) -> None:
+    # CR-23: C2's only search returned nothing; C1 found a source
+    web = SearchWeb({"q1": [_src(INDEPENDENT)]})
+    ev = await gather_external(
+        _paper(tmp_path), _claims(), [],
+        llm=QueryLLM(_plan(("C1", "", "q1"), ("C2", "", "q2"))), web=web, settings=_settings(),
+    )  # fmt: skip
+    assert ev.empty_searches == 1
+    assert (
+        "1 of 2 external searches returned no results (the search engine may be rate-limited)." in ev.warnings
+    )
+    assert (
+        "No independent source was found for claim(s) C2: they cannot be independently verified."
+        in ev.warnings
+    )
+    assert not any("C1" in w for w in ev.warnings)
+
+
+async def test_empty_searches_with_local_documents_say_so(tmp_path: Path) -> None:
+    # CR-27: external/ documents can still verify claims; the warnings must not say otherwise
+    paper = _paper(tmp_path, external={"notes.txt": TEXT})
+    ev = await gather_external(
+        paper, _claims(), [],
+        llm=QueryLLM(_plan(("C1", "", "q1"), ("C2", "", "q2"))), web=SearchWeb(), settings=_settings(),
+    )  # fmt: skip
+    assert ev.warnings == [
+        "No external search returned results (0 failed, 2 returned nothing; the search engine may be "
+        "rate-limited): only the external/ documents can verify claims."
+    ]
+
+
+async def test_claims_without_web_source_named_even_with_local_documents(tmp_path: Path) -> None:
+    paper = _paper(tmp_path, external={"notes.txt": TEXT})
+    ev = await gather_external(
+        paper, _claims(), [],
+        llm=QueryLLM(_plan(("C1", "", "q1"), ("C2", "", "q2"))),
+        web=SearchWeb({"q1": [_src(INDEPENDENT)]}), settings=_settings(),
+    )  # fmt: skip
+    assert (
+        "No independent web source was found for claim(s) C2: only the external/ documents can verify them."
+        in ev.warnings
+    )
+
+
+async def test_snippet_sources_counted_in_warning(tmp_path: Path) -> None:
+    # CR-24: the dossier says how much of the web evidence is snippets only
+    web = SearchWeb(
+        {"q1": [_src(INDEPENDENT), _src("https://other.example.org/s", "Other study", kind="snippet")]}
+    )
+    ev = await gather_external(
+        _paper(tmp_path), _claims(1), [],
+        llm=QueryLLM(_plan(("C1", "", "q1"))), web=web, settings=_settings(),
+    )  # fmt: skip
+    assert any(w.startswith("1 of 2 external web sources are search snippets only") for w in ev.warnings)
+
+
 async def test_source_limit(tmp_path: Path) -> None:
     paper = _paper(tmp_path)
     web = SearchWeb({"q1": [_src(f"https://ex.org/{i}", f"Study {i}") for i in range(3)]})

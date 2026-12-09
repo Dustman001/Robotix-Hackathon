@@ -16,9 +16,12 @@ LONG_MD = "Main study text. " * 100  # > 500 chars
 
 @pytest.fixture(autouse=True)
 def fake_dns(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Resolve every host to a public address except names containing 'private'."""
+    """Resolve every host to a public address except names containing 'private'.
+
+    Like ``getaddrinfo``, the host is IDNA-encoded first, so "a..b.com" raises ``UnicodeError``."""
 
     async def resolve_host(host: str, port: int) -> set[str]:
+        host.encode("idna")
         return {"192.168.1.5"} if "private" in host else {"93.184.216.34"}
 
     monkeypatch.setattr(firecrawl, "resolve_host", resolve_host)
@@ -137,6 +140,21 @@ def test_dedupe_normalises_urls() -> None:
         "http://singlelabel/",
         "http://example.com:99999/x",  # CR-2: invalid ports are rejected, never raised
         "https://example.com:abc/",
+        "http://[::1/x",  # CR-2: unclosed IPv6 bracket
+        "http://a..b.com/x",  # CR-2: IDNA "label empty or too long" (UnicodeError)
+        "http://" + "a" * 70 + ".com/",
+        "https://­.com/",  # soft hyphen
+        "http://．.com/",  # fullwidth dot
+        # CR-30: a backslash makes WHATWG parsers (Firecrawl, browsers) fetch the private host
+        "http://127.0.0.1\\@evil.com/",
+        "http://localhost\\@evil.com/",
+        "http://redis:6379\\@evil.com/",
+        "http://169.254.169.254\\@evil.com/latest/meta-data",
+        "http://user:pw@public.example.org/",  # any userinfo
+        "http://public.example.org@evil.com/",
+        "http://evil.com/a b",  # whitespace / control characters
+        "http://loc\talhost/",
+        "http://evil.com/\x7f",
     ],
 )
 async def test_url_guard_rejects_private_and_non_http(url: str) -> None:
@@ -145,6 +163,14 @@ async def test_url_guard_rejects_private_and_non_http(url: str) -> None:
 
 async def test_url_guard_accepts_public_https() -> None:
     assert await url_allowed("https://pmc.ncbi.nlm.nih.gov/articles/PMC1/")
+    assert await url_allowed("https://example.org/search?q=a%20b&x=%5C#frag")  # encoded forms are fine
+
+
+@respx.mock
+async def test_scrape_backslash_url_never_reaches_firecrawl(client: FirecrawlClient) -> None:
+    route = respx.post(f"{BASE}/v1/scrape")
+    assert await client.scrape("http://169.254.169.254\\@evil.com/latest/meta-data") is None
+    assert not route.called
 
 
 @respx.mock
@@ -167,10 +193,21 @@ async def test_result_with_malformed_port_dropped_not_raised(client: FirecrawlCl
 
 
 @respx.mock
-async def test_scrape_malformed_port_returns_none(client: FirecrawlClient) -> None:
+@pytest.mark.parametrize("url", ["http://example.com:99999/supp", "http://[::1/x", "http://[abc/"])
+async def test_scrape_malformed_url_returns_none(client: FirecrawlClient, url: str) -> None:
+    # CR-2: rejected by the guard, and the log line after it must not raise either
     route = respx.post(f"{BASE}/v1/scrape")
-    assert await client.scrape("http://example.com:99999/supp") is None
+    assert await client.scrape(url) is None
     assert not route.called
+
+
+@respx.mock
+async def test_result_with_unclosed_bracket_dropped_not_raised(client: FirecrawlClient) -> None:
+    respx.post(f"{BASE}/v1/search").respond(
+        json={"success": True, "data": [_result("http://[abc/"), _result("https://ok.org/y")]}
+    )
+    sources = await client.search("q", 3)
+    assert [s.url for s in sources] == ["https://ok.org/y"]
 
 
 def test_module_exposes_search_error() -> None:
