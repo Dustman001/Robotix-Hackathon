@@ -276,3 +276,59 @@ def test_approximate_check_cannot_support(ctx: CitationContext) -> None:
     # CR-26: agreement only within a loose model-set tolerance is cited as neutral, never support
     kept, _ = verify_all([cite("data_check", "a1", stance="supports")], ctx)
     assert kept[0].stance == "neutral" and "(approximate)" in kept[0].quote
+
+
+def test_enforce_verdict_note_in_spanish(ctx: CitationContext) -> None:
+    # AC-4: the note is Spanish, the verdict stays the English Literal
+    kept, _ = verify_all(
+        [cite("paper", "paper.pdf", 2, "The C statistic was 0.581 with the score", "supports")], ctx
+    )
+    verdict, note = enforce_verdict("Supported", kept, "es")
+    assert verdict == "Not independently verified"
+    assert note == (
+        "Veredicto del modelo “Respaldada” cambiado a “No verificada de forma independiente”: "
+        "ninguna fuente independiente externa verificada la respalda."
+    )
+    verdict, note = enforce_verdict("Not supported", [], "es")
+    assert verdict == "Cannot be assessed" and "“No evaluable”" in note
+
+
+def test_enforce_verdict_english_note_unchanged(ctx: CitationContext) -> None:
+    # AC-8 / D-9: byte-identical English
+    kept, _ = verify_all(
+        [cite("paper", "paper.pdf", 2, "The C statistic was 0.581 with the score", "supports")], ctx
+    )
+    assert enforce_verdict("Supported", kept) == (
+        "Not independently verified",
+        "Model verdict “Supported” changed to “Not independently verified”: "
+        "no verified independent external source supports it.",
+    )
+    assert enforce_verdict("Not independently verified", []) == (
+        "Cannot be assessed",
+        "Model verdict “Not independently verified” changed to “Cannot be assessed”: no verified citation.",
+    )
+
+
+def test_snippet_label_suffix_in_spanish(ctx: CitationContext) -> None:
+    # VD-2: the code-written "search snippet" suffix follows the dossier language
+    ctx.language = "es"
+    c = verify(cite("external", "X4", quote=EXT_QUOTE, stance="supports"), ctx)
+    assert c is not None and c.label.endswith(" · fragmento de búsqueda")
+    assert "search snippet" not in c.label
+
+
+@pytest.mark.parametrize(
+    ("language", "check_word", "sheet_word"), [("en", "check", "sheet"), ("es", "verificación", "hoja")]
+)
+def test_data_check_labels_follow_language(
+    ctx: CitationContext, language: str, check_word: str, sheet_word: str
+) -> None:
+    # CR-3: the "check" and "sheet" words in data-check citation labels follow the dossier language
+    ctx.language = language  # type: ignore[assignment]
+    base = ctx.checks["c1"]
+    ctx.checks["e1"] = base.model_copy(update={"spec": spec("e1", op="expression", expression="a / b")})
+    ctx.checks["s1"] = base.model_copy(update={"spec": spec("s1", op="cell", cell="D2"), "sheet": "Tabla 1"})
+    expr = verify(cite("data_check", "e1", stance="supports"), ctx)
+    sheet = verify(cite("data_check", "s1", stance="supports"), ctx)
+    assert expr is not None and f" · {check_word} e1 = a / b" in expr.label
+    assert sheet is not None and f" · {sheet_word} Tabla 1 · D2" in sheet.label

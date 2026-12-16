@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 from investigator import quotes
 from investigator.checks import EXECUTED, CheckResult
 from investigator.collection import PaperInput
+from investigator.i18n import Language, label, t
 from investigator.pdf_text import PdfPages
 from investigator.review_models import (
     Citation,
@@ -58,6 +59,7 @@ class CitationContext:
     code_lines: dict[str, int] = field(default_factory=dict)  # rel path → line count
     web: list[WebSource] = field(default_factory=list)
     external: list[ExternalSource] = field(default_factory=list)
+    language: Language = "en"  # labels the code writes (dossier-language)
 
 
 def href_for_file(path: Path, page: int | None = None) -> str:
@@ -117,11 +119,12 @@ def _data_check(c: LLMCitation, ctx: CitationContext) -> Citation | None:
     if result is None or result.status not in EXECUTED:
         return None
     if result.spec.op == "expression":
-        label = f"{ctx.paper.paper_id} · check {result.spec.id} = {result.spec.expression}"
+        check = t(ctx.language, "citation.check")
+        label = f"{ctx.paper.paper_id} · {check} {result.spec.id} = {result.spec.expression}"
         href = ""
     else:
         paper_file = ctx.paper.file(result.file_rel)
-        sheet = f" · sheet {result.sheet}" if result.sheet else ""
+        sheet = f" · {t(ctx.language, 'citation.sheet')} {result.sheet}" if result.sheet else ""
         label = f"{ctx.paper.paper_id} · {result.file_rel}{sheet} · {result.range_ref}"
         href = href_for_file(paper_file.path) if paper_file else ""
     reported = ""
@@ -201,7 +204,7 @@ def _external(c: LLMCitation, ctx: CitationContext) -> Citation | None:
         label, href = f"{source.id} · {source.rel}", href_for_file(paper_file.path) if paper_file else ""
     else:
         host = urlsplit(source.url).hostname or source.url
-        snippet = " · search snippet" if source.kind == "snippet" else ""
+        snippet = t(ctx.language, "citation.snippet_suffix") if source.kind == "snippet" else ""
         label, href = f"{source.id} · {host}{snippet}", href_for_url(source.url)
     return Citation(
         kind="external",
@@ -258,7 +261,7 @@ def verify_all(citations: list[LLMCitation], ctx: CitationContext) -> tuple[list
     return kept, dropped
 
 
-def enforce_verdict(verdict: Verdict, kept: list[Citation]) -> tuple[Verdict, str]:
+def enforce_verdict(verdict: Verdict, kept: list[Citation], language: Language = "en") -> tuple[Verdict, str]:
     """Apply the verdict rule (plan D-13) to verified citations; returns the verdict and why it changed.
 
     * "Supported" / "Partially supported": ≥ 1 ``external`` citation with stance ``supports``;
@@ -269,7 +272,8 @@ def enforce_verdict(verdict: Verdict, kept: list[Citation]) -> tuple[Verdict, st
     * "Not independently verified": ≥ 1 internal citation (paper, figure, data check, code).
 
     Otherwise → "Not independently verified" when an internal citation exists, else "Cannot be
-    assessed". The note is ``""`` when the verdict is kept.
+    assessed". The note is ``""`` when the verdict is kept; it is written in ``language``, while the
+    returned verdict stays the English value (dossier-language D-2).
     """
     if verdict == CANNOT:
         return verdict, ""
@@ -277,23 +281,27 @@ def enforce_verdict(verdict: Verdict, kept: list[Citation]) -> tuple[Verdict, st
     if verdict in ("Supported", "Partially supported"):
         backing = [c for c in kept if c.kind == "external" and c.stance == "supports"]
         if verdict == "Supported" and backing and all(c.snippet for c in backing):
-            return PARTIAL, (
-                "Model verdict “Supported” changed to “Partially supported”: only search snippets "
-                "support it (the pages could not be read)."
-            )
+            return PARTIAL, t(language, "verdict.snippet_only")
         if backing:
             return verdict, ""
-        reason = "no verified independent external source supports it"
+        reason = t(language, "verdict.reason.no_external")
     elif verdict == "Not supported":
         if any(c.kind != "web" and c.stance == "contradicts" for c in kept):
             return verdict, ""
-        reason = "no verified evidence contradicts it"
+        reason = t(language, "verdict.reason.no_contradiction")
     else:  # Not independently verified
         if internal:
             return verdict, ""
-        reason = "no verified citation"
+        reason = t(language, "verdict.reason.no_citation")
     changed: Verdict = NIV if internal and verdict != NIV else CANNOT
-    return changed, f"Model verdict “{verdict}” changed to “{changed}”: {reason}."
+    note = t(
+        language,
+        "verdict.changed",
+        model=label(language, verdict),
+        changed=label(language, changed),
+        reason=reason,
+    )
+    return changed, note
 
 
 def verify_suggestion(item: SuggestedCorrectionItem, ctx: CitationContext) -> SuggestedCorrection | None:

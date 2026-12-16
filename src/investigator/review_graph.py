@@ -47,6 +47,7 @@ from investigator.config import Settings
 from investigator.datafiles import DataFileError, PaperData, profile_tables
 from investigator.domain import STAGES, ProviderChoice, Stage
 from investigator.external_evidence import gather_external
+from investigator.i18n import label, t
 from investigator.llm.base import PROVIDER_LEVEL_ERRORS, ImageInput, LLMClient, LLMError, T, Usage
 from investigator.llm.factory import StagePlan
 from investigator.pdf_text import (
@@ -218,50 +219,53 @@ async def _ingest(paper: PaperInput, settings: Settings) -> _Work:
         raise PaperFailure("paper.pdf has no pages")
     paper_text, truncated = paper_text_for_prompt(pages.pages, settings.max_paper_chars)
     work = _Work(paper=paper, pages=pages, pdfs={"paper.pdf": pages}, paper_text=paper_text)
+    lang = settings.dossier_language
     if truncated:
-        work.warnings.append(f"The paper text was truncated at {settings.max_paper_chars} characters.")
+        work.warnings.append(t(lang, "warn.truncated", chars=settings.max_paper_chars))
     low = low_text_pages(pages.pages)
     if low:
-        work.warnings.append(f"Little extractable text on PDF page(s) {', '.join(map(str, low))}.")
+        work.warnings.append(t(lang, "warn.low_text", pages=", ".join(map(str, low))))
     if not paper.sources_csv_found:
-        work.warnings.append("sources.csv was not found: data files are of unknown kind.")
+        work.warnings.append(t(lang, "warn.no_sources_csv"))
 
     code_budget = settings.max_code_chars
     for f in paper.files:
         if f.role == "paper":
-            work.files[f.rel] = _status(f, "read", f"{len(pages.pages)} pages")
+            work.files[f.rel] = _status(f, "read", t(lang, "file.pages", n=len(pages.pages)))
         elif f.role in ("supplement", "correction"):
             try:
                 work.pdfs[f.rel] = await asyncio.to_thread(extract_pages, f.path)
-                work.files[f.rel] = _status(f, "read", f"{f.role}, {len(work.pdfs[f.rel].pages)} pages")
+                note = t(lang, "file.role_pages", role=label(lang, f.role), n=len(work.pdfs[f.rel].pages))
+                work.files[f.rel] = _status(f, "read", note)
             except PdfError as err:
                 work.files[f.rel] = _status(f, "not_read", str(err))
         elif f.role == "code":
             text = await asyncio.to_thread(f.path.read_text, encoding="utf-8", errors="replace")
             if code_budget <= 0:
-                work.files[f.rel] = _status(f, "not_read", "code size limit reached; not read")
+                work.files[f.rel] = _status(f, "not_read", t(lang, "file.code_limit"))
                 continue
             work.code.append((f.rel, text[:code_budget]))
             code_budget -= len(text)
-            work.files[f.rel] = _status(f, "not_run", "read only; supplied code is never executed")
+            work.files[f.rel] = _status(f, "not_run", t(lang, "file.code_not_run"))
         elif f.role == "documentation":
-            work.files[f.rel] = _status(f, "read", "documentation; not checked")
+            work.files[f.rel] = _status(f, "read", t(lang, "file.documentation"))
         elif f.role == "readme":
-            work.files[f.rel] = _status(f, "read", "paper README")
+            work.files[f.rel] = _status(f, "read", t(lang, "file.readme"))
         elif f.role == "data":
             work.files[f.rel] = _status(f, "read", "")
         else:
-            work.files[f.rel] = _status(f, "not_read", "not a recognised paper file")
+            work.files[f.rel] = _status(f, "not_read", t(lang, "file.unrecognised"))
     return work
 
 
 async def _claims(work: _Work, deps: ReviewDeps) -> tuple[ClaimsExtraction, list[str]]:
     paper = work.paper
     corrections = _corrections_text(work)
+    lang = deps.settings.dossier_language
 
     async def ask(note: str) -> ClaimsExtraction:
         return await deps.llm_for("claims").generate(
-            system=prompts.claims_system(),
+            system=prompts.for_language(prompts.claims_system(), lang),
             user=prompts.claims_user(
                 paper_id=paper.paper_id,
                 title=paper.title,
@@ -298,10 +302,10 @@ async def _claims(work: _Work, deps: ReviewDeps) -> tuple[ClaimsExtraction, list
     if len(extraction.claims) > prompts.MAX_CLAIMS:
         extraction = extraction.model_copy(update={"claims": extraction.claims[: prompts.MAX_CLAIMS]})
     if len(extraction.claims) < prompts.MIN_CLAIMS:
-        warnings.append(f"Fewer than {prompts.MIN_CLAIMS} main claims identified ({len(extraction.claims)}).")
+        warnings.append(t(lang, "warn.few_claims", min=prompts.MIN_CLAIMS, n=len(extraction.claims)))
     if word_count(extraction.summary) > MAX_SUMMARY_WORDS:
         extraction = extraction.model_copy(update={"summary": trim_summary(extraction.summary)})
-        warnings.append(f"The summary was trimmed to {MAX_SUMMARY_WORDS} words.")
+        warnings.append(t(lang, "warn.summary_trimmed", words=MAX_SUMMARY_WORDS))
     return extraction, warnings
 
 
@@ -326,6 +330,7 @@ def _build_claims(extraction: ClaimsExtraction, ctx: CitationContext) -> list[Cl
 
 async def _figures(work: _Work, claims: list[Claim], deps: ReviewDeps) -> list[FigureResult]:
     settings = deps.settings
+    lang = settings.dossier_language
     found = figure_pages(work.pages.pages)
     if not found:
         return []
@@ -333,8 +338,7 @@ async def _figures(work: _Work, claims: list[Claim], deps: ReviewDeps) -> list[F
     if len(found) > len(selected):
         skipped = ", ".join(str(p) for p, _ in found[len(selected) :])
         work.warnings.append(
-            f"{len(found)} pages carry figure captions; only the first {len(selected)} were read "
-            f"(limit INVESTIGATOR_MAX_FIGURE_PAGES). Not read: page(s) {skipped}."
+            t(lang, "warn.figure_limit", found=len(found), read=len(selected), skipped=skipped)
         )
     folder = deps.out_dir / work.paper.paper_id / "figures"
     pdf = work.paper.pdf
@@ -347,7 +351,7 @@ async def _figures(work: _Work, claims: list[Claim], deps: ReviewDeps) -> list[F
             png = await asyncio.to_thread(render_page_png, pdf, page, settings.figure_dpi)
             await asyncio.to_thread(_write_bytes, folder / f"page-{page:03d}.png", png)
             reading = await deps.llm_for("figures").generate(
-                system=prompts.FIGURE_SYSTEM,
+                system=prompts.for_language(prompts.FIGURE_SYSTEM, lang),
                 user=prompts.figure_user(
                     page=page, labels=labels, page_text=work.pages.pages[page - 1], claims=claims
                 ),
@@ -379,7 +383,7 @@ async def _figures(work: _Work, claims: list[Claim], deps: ReviewDeps) -> list[F
                     labels=labels,
                     image=image,
                     observation=None,
-                    error="the model found no figure on this page",
+                    error=t(lang, "figure.none_found"),
                 )
             ]
         return [
@@ -401,27 +405,28 @@ async def _data(work: _Work, claims: list[Claim], deps: ReviewDeps) -> tuple[lis
     data_files = paper.by_role("data")
     if not data_files:
         return [], 0
+    lang = deps.settings.dossier_language
     data = PaperData(paper.folder, deps.settings.max_data_file_mb)
     profiles: list[str] = []
     for f in data_files:
         try:
             tables = await asyncio.to_thread(data.get, f.rel)
         except DataFileError as err:
-            work.files[f.rel] = _status(f, "not_read", f"could not be read: {err.reason}")
+            work.files[f.rel] = _status(f, "not_read", t(lang, "file.unreadable", reason=err.reason))
             continue
         profiles.append(profile_tables(tables, f.rel, f.kind))
     if not profiles or deps.settings.max_data_checks == 0:
         return [], 0
     try:
         plan = await deps.llm_for("data").generate(
-            system=prompts.data_system(deps.settings.max_data_checks),
+            system=prompts.for_language(prompts.data_system(deps.settings.max_data_checks), lang),
             user=prompts.data_user(claims=claims, profiles=profiles),
             schema=DataCheckPlan,
         )
     except PROVIDER_LEVEL_ERRORS:
         raise
     except LLMError as err:
-        work.warnings.append(f"Data checks could not be planned: {err.user_message}")
+        work.warnings.append(t(lang, "warn.data_plan_failed", error=err.user_message))
         return [], 0
     results = await asyncio.to_thread(execute, plan.checks, paper, data, deps.settings.max_data_checks)
     for f in data_files:
@@ -429,14 +434,18 @@ async def _data(work: _Work, claims: list[Claim], deps: ReviewDeps) -> tuple[lis
             continue
         mine = [r for r in results if r.file_rel == f.rel]
         if any(r.status == "mismatch" for r in mine):
-            status, note = "failed", f"{sum(r.status == 'mismatch' for r in mine)} check(s) did not match"
+            n = sum(r.status == "mismatch" for r in mine)
+            status, note = "failed", t(lang, "note.checks_mismatch", n=n)
         elif any(r.status == "match" for r in mine):
-            status, note = "verified", f"{sum(r.status == 'match' for r in mine)} check(s) matched"
+            status, note = (
+                "verified",
+                t(lang, "note.checks_matched", n=sum(r.status == "match" for r in mine)),
+            )
         elif any(r.status == "approximate" for r in mine):
             n = sum(r.status == "approximate" for r in mine)
-            status, note = "read", f"{n} check(s) agreed only approximately (CR-26)"
+            status, note = "read", t(lang, "note.checks_approximate", n=n)
         else:
-            status, note = "read", "profiled; no reported value checked against it"
+            status, note = "read", t(lang, "note.profiled")
         work.files[f.rel] = _status(f, status, note)
     return results, checks_dropped(plan.checks, deps.settings.max_data_checks)
 
@@ -444,16 +453,17 @@ async def _data(work: _Work, claims: list[Claim], deps: ReviewDeps) -> tuple[lis
 async def _code(work: _Work, claims: list[Claim], ctx: CitationContext, deps: ReviewDeps) -> list[CodeResult]:
     if not work.code:
         return []
+    lang = deps.settings.dossier_language
     try:
         review = await deps.llm_for("code").generate(
-            system=prompts.CODE_SYSTEM,
+            system=prompts.for_language(prompts.CODE_SYSTEM, lang),
             user=prompts.code_user(claims=claims, methods_text=work.paper_text, code=work.code),
             schema=CodeReview,
         )
     except PROVIDER_LEVEL_ERRORS:
         raise
     except LLMError as err:
-        work.warnings.append(f"The code could not be reviewed: {err.user_message}")
+        work.warnings.append(t(lang, "warn.code_failed", error=err.user_message))
         return []
     return [
         CodeResult(note=n, citation=code_citation(f"{n.file}:{n.line_start}-{n.line_end}", ctx, n.note[:300]))
@@ -474,12 +484,13 @@ async def _assess(
         f"matches methods: {c.note.matches_methods}; {c.note.note}"
         for c in code
     ]
+    lang = deps.settings.dossier_language
 
     async def one(claim: Claim) -> ClaimVerdict:
         linked = [x for x in ctx.external if x.origin == "local" or claim.id in x.claim_ids]
         try:
             assessment = await deps.llm_for("assess").generate(
-                system=prompts.ASSESS_SYSTEM,
+                system=prompts.for_language(prompts.ASSESS_SYSTEM, lang),
                 user=prompts.assess_user(
                     claim=claim,
                     paper_text=work.paper_text,
@@ -509,10 +520,10 @@ async def _assess(
                 citations=[],
                 dropped_citations=0,
                 downgraded=False,
-                error=f"The assessment failed: {err.user_message}",
+                error=t(lang, "assess.failed", error=err.user_message),
             )
         kept, dropped = verify_all(assessment.citations, ctx)
-        verdict, note = enforce_verdict(assessment.verdict, kept)
+        verdict, note = enforce_verdict(assessment.verdict, kept, lang)
         rationale = f"{assessment.rationale} ({note})".strip() if note else assessment.rationale
         return ClaimVerdict(
             claim_id=claim.id,
@@ -537,7 +548,7 @@ async def _synthesis(
     ]
     files = [f"{f.rel}: {f.role}, {f.kind}, {f.status} {f.note}".strip() for f in work.files.values()]
     synthesis = await deps.llm_for("synthesis").generate(
-        system=prompts.SYNTH_SYSTEM,
+        system=prompts.for_language(prompts.SYNTH_SYSTEM, deps.settings.dossier_language),
         user=prompts.synth_user(
             title=work.paper.title,
             summary=dossier.summary,
@@ -586,6 +597,7 @@ async def review_paper(paper: PaperInput, deps: ReviewDeps) -> Dossier:
         title=paper.title,
         status="ok",
         pdf_href=href_for_file(paper.pdf, 1) if paper.pdf else "",
+        language=deps.settings.dossier_language,
     )
     stage = "ingest"
     work: _Work | None = None
@@ -594,7 +606,7 @@ async def review_paper(paper: PaperInput, deps: ReviewDeps) -> Dossier:
         stage = "claims"
         extraction, claim_warnings = await _claims(work, deps)
         work.warnings.extend(claim_warnings)
-        ctx = CitationContext(paper=paper, pdfs=work.pdfs)
+        ctx = CitationContext(paper=paper, pdfs=work.pdfs, language=deps.settings.dossier_language)
         claims = _build_claims(extraction, ctx)
         dossier.summary = extraction.summary
         dossier.summary_words = word_count(extraction.summary)
@@ -699,20 +711,21 @@ def _dossier_block(d: Dossier, paper: PaperInput) -> str:
 
 async def summarize(dossiers: list[Dossier], papers: list[PaperInput], deps: ReviewDeps) -> CollectionSummary:
     ok = [d for d in dossiers if d.status == "ok"]
+    lang = deps.settings.dossier_language
     if not ok:
         return CollectionSummary(
             compared_papers=[],
             conflicts=[],
             shared_data=[],
             further_evidence=[],
-            note="No completed dossiers to compare.",
+            note=t(lang, "collection.none"),
         )
     by_id = {p.paper_id: p for p in papers}
     ok_papers = [by_id[d.paper_id] for d in ok]
     web = await gather_collection(ok_papers, deps.web)
     try:
         synthesis = await deps.llm_for("collection").generate(
-            system=prompts.COLLECTION_SYSTEM,
+            system=prompts.for_language(prompts.COLLECTION_SYSTEM, lang),
             user=prompts.collection_user(
                 dossier_blocks=[_dossier_block(d, by_id[d.paper_id]) for d in ok], web=web
             ),
@@ -727,7 +740,7 @@ async def summarize(dossiers: list[Dossier], papers: list[PaperInput], deps: Rev
             shared_data=[],
             further_evidence=[],
             web=web,
-            note=f"The collection summary could not be generated: {err.user_message}",
+            note=t(lang, "collection.failed", error=err.user_message),
         )
     known = {d.paper_id for d in ok}
     return CollectionSummary(
@@ -736,7 +749,7 @@ async def summarize(dossiers: list[Dossier], papers: list[PaperInput], deps: Rev
         shared_data=synthesis.shared_data,
         further_evidence=synthesis.further_evidence,
         web=web,
-        note="" if len(ok) > 1 else "Only one completed dossier: nothing to compare across papers.",
+        note="" if len(ok) > 1 else t(lang, "collection.single"),
     )
 
 
@@ -814,12 +827,13 @@ async def run_review(papers: list[PaperInput], deps: ReviewDeps, plan: StagePlan
     started = time.monotonic()
     choice = plan.default
     logger.info(
-        "review started papers=%d provider=%s model=%s stages=%s web=%s",
+        "review started papers=%d provider=%s model=%s stages=%s web=%s language=%s",
         len(papers),
         choice.provider,
         choice.model,
         _stage_text(plan),
         deps.web is not None,
+        deps.settings.dossier_language,
     )
     graph = build_collection_graph(deps)
     state = await graph.ainvoke({"papers": papers, "dossiers": [], "summary": None})
@@ -856,6 +870,7 @@ async def run_review(papers: list[PaperInput], deps: ReviewDeps, plan: StagePlan
         external_all_failed=_external_all_failed(dossiers),
         papers_ok=sum(d.status == "ok" for d in dossiers),
         papers_failed=sum(d.status == "failed" for d in dossiers),
+        language=deps.settings.dossier_language,
     )
     index_path = await asyncio.to_thread(write_index, summary, dossiers, run, deps.out_dir)
     logger.info(

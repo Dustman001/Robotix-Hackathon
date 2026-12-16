@@ -1,6 +1,9 @@
+import json
 import re
 from pathlib import Path
+from string import Formatter
 
+from investigator.i18n import _TEXT, sections
 from investigator.render import SECTIONS, dossier_html, index_html, write_dossier, write_index
 from investigator.review_models import (
     Citation,
@@ -228,3 +231,209 @@ def test_index_single_provider_shows_default_only() -> None:
     html = index_html(summary, [], RUN)
     assert "Claude Code (headless) · opus" in html and "opus · opus" not in html
     assert "all stages: default" in html and "Calls by provider" not in html
+
+
+# --- dossier-language ---------------------------------------------------------------------------
+
+
+def _english_fragments(prefixes: tuple[str, ...]) -> set[str]:
+    """Every fixed piece (≥ 4 chars) of the English catalog labels that differs in Spanish."""
+    out: set[str] = set()
+    for key, texts in _TEXT.items():
+        if key.startswith(prefixes) and texts["en"] != texts["es"]:
+            for literal, *_ in Formatter().parse(texts["en"]):
+                piece = literal.strip(" :·.“”")
+                if len(piece) >= 4 and piece not in texts["es"]:
+                    out.add(piece)
+    return out
+
+
+def _body(html: str) -> str:
+    """The page without its <style> block (CSS words such as "none" are not labels)."""
+    return re.sub(r"<style>.*?</style>", "", html, flags=re.S)
+
+
+def _full_spanish_dossier() -> Dossier:
+    from review_fixtures import spec
+
+    from investigator.checks import CheckResult
+    from investigator.review_models import (
+        CodeNote,
+        CodeResult,
+        CorrectionNote,
+        FigureObservation,
+        FigureResult,
+        FileStatus,
+        Problem,
+    )
+
+    base = _external_dossier()
+    verdicts = [v.model_copy(update={"enforcement_note": "nota"}) for v in base.verdicts]
+    verdicts[0] = verdicts[0].model_copy(update={"dropped_citations": 2, "error": "fallo"})
+    obs = FigureObservation(
+        figure_label="Figure 1",
+        shows="muestra",
+        values=["0.58"],
+        consistent_with_text="unclear",
+        issue="",
+        claim_ids=[],
+    )
+    check = CheckResult(
+        spec=spec("m1", description="casos", has_reported_value=True, reported_value=41, reported_text="41"),
+        status="mismatch", computed=40.0, reason="", file_rel="d.csv", sheet="", range_ref="D2",
+        data_kind="extract",
+    )  # fmt: skip
+    return base.model_copy(
+        update={
+            "language": "es",
+            "title": "Artículo A",
+            "verdicts": verdicts,
+            "warnings": ["<b>{x}</b>"],
+            "corrections": [CorrectionNote(source_file="erratum.pdf", page=1, change="cambio")],
+            "files": [
+                FileStatus(
+                    rel="d.csv",
+                    role="data",
+                    kind="unknown",
+                    material_type="",
+                    status="failed",
+                    note="",
+                    href="",
+                ),
+                FileStatus(
+                    rel="code/a.py",
+                    role="code",
+                    kind="unknown",
+                    material_type="",
+                    status="not_run",
+                    note="",
+                    href="",
+                ),
+            ],  # fmt: skip
+            "checks": [check],
+            "checks_dropped": 1,
+            "figures": [
+                FigureResult(id="FIG-p2-1", page=2, labels=["Figure 1"], image="f.png", observation=obs),
+                FigureResult(
+                    id="FIG-p3-1", page=3, labels=["Figure 2"], image="g.png", observation=None, error="e"
+                ),
+            ],
+            "code": [
+                CodeResult(
+                    note=CodeNote(
+                        file="code/a.py",
+                        line_start=1,
+                        line_end=2,
+                        matches_methods="no",
+                        note="n",
+                        claim_ids=[],
+                    ),
+                    citation=None,
+                )
+            ],  # fmt: skip
+            "web": [
+                WebSource(
+                    id="W1",
+                    url="https://x.org",
+                    title="t",
+                    purpose="linked supplement",
+                    status="not_retrieved",
+                ),
+                WebSource(
+                    id="W2",
+                    url="https://y.org",
+                    title="u",
+                    purpose="corrections/retractions search",
+                    status="ok",
+                ),
+            ],
+            "problems": [Problem(description="problema", citations=[], dropped_citations=1)],
+            "missing_information": ["dato"],
+            "questions": ["¿pregunta?"],
+            "recommendation": "Minor revision",
+            "confidence": "High",
+            "confidence_reason": "motivo",
+            "pdf_href": "file:///x/paper.pdf",
+        }
+    )
+
+
+def test_spanish_dossier_labels_and_lang() -> None:
+    # AC-3, EC-4
+    html = dossier_html(_full_spanish_dossier())
+    assert '<html lang="es">' in html
+    assert _h2(html) == list(sections("es"))
+    assert '<span class="badge supported">Respaldada</span>' in html
+    assert (
+        '<span class="badge not-independently-verified">No verificada de forma independiente</span>' in html
+    )
+    assert '<span class="badge minor-revision">Revisión menor</span>' in html
+    assert "Confianza: <strong>Alta</strong>" in html
+    assert (
+        '<span class="badge mismatch">no coincide</span>' in html
+        and '<span class="badge failed">fallido</span>' in html
+    )
+    assert "coincide con los métodos: no." in html and "Coherente con el texto: incierto" in html
+    assert "&lt;b&gt;{x}&lt;/b&gt;" in html and "<b>{x}</b>" not in html
+
+
+def test_spanish_dossier_has_no_english_labels() -> None:
+    # AC-4, EC-2: neither a full nor a failed Spanish dossier keeps an English label
+    deny = _english_fragments(("html.dossier.", "html.none_noted", "html.title"))
+    deny |= {"linked supplement", "corrections/retractions search"}  # CR-2
+    deny |= (
+        set(SECTIONS)
+        | {title.split(". ", 1)[1] for title in SECTIONS}
+        | {"Supported", "Partially supported", "Minor revision", "High", "not run"}
+    )
+    assert {"Main claims", "External sources", "Data checks (computed by code)", "Missing information",
+            "Suggested corrections", "Confidence", "No claims extracted",
+            "Questions for the authors"} <= deny  # fmt: skip
+    failed = _dossier(language="es", title="Artículo A", status="failed", error="boom", failed_stage="ingest")
+    for html in (_body(dossier_html(_full_spanish_dossier())), _body(dossier_html(failed))):
+        left = sorted(word for word in deny if word in html)
+        assert left == [], left
+    assert _h2(dossier_html(failed)) == list(sections("es"))
+    assert "La revisión falló en la etapa “ingest”:" in dossier_html(failed)
+
+
+def test_spanish_index_labels_and_lang() -> None:
+    # AC-3, AC-4
+    summary = CollectionSummary(compared_papers=[], conflicts=[], shared_data=[], further_evidence=[])
+    run = RUN.model_copy(update={"language": "es", "web_all_failed": True, "external_all_failed": True})
+    dossiers = [_full_spanish_dossier(), _dossier(paper_id="02_B", title="B", status="failed", language="es")]
+    html = _body(index_html(summary, dossiers, run))
+    assert '<html lang="es">' in html
+    for header in (
+        "<h1>Collection review</h1>",
+        "<h2>Papers</h2>",
+        "<th>Recommendation</th>",
+        "<h2>Run</h2>",
+    ):
+        assert header not in html
+    assert "<h2>Artículos</h2>" in html and "<h2>Ejecución</h2>" in html
+    assert '<span class="badge supported">Respaldada: 1</span>' in html
+    assert (
+        '<span class="badge not-independently-verified">No verificada de forma independiente: 1</span>'
+        in html
+    )
+    assert '<span class="badge failed">fallido</span>' in html
+    left = sorted(word for word in _english_fragments(("html.index.", "html.none_noted")) if word in html)
+    assert left == [], left
+
+
+def test_english_dossier_unchanged() -> None:
+    # AC-8: English stays the default and keeps today's text
+    html = dossier_html(_external_dossier())
+    assert '<html lang="en">' in html and _h2(html) == list(SECTIONS)
+    assert "<h3>External sources</h3>" in html and "Searches: <code>" in html
+    summary = CollectionSummary(compared_papers=[], conflicts=[], shared_data=[], further_evidence=[])
+    assert '<html lang="en">' in index_html(summary, [], RUN)
+
+
+def test_spanish_json_keeps_english_enums(tmp_path: Path) -> None:
+    # AC-7
+    write_dossier(_full_spanish_dossier(), tmp_path)
+    saved = json.loads((tmp_path / "01_A" / "dossier.json").read_text(encoding="utf-8"))
+    assert saved["language"] == "es" and saved["verdicts"][0]["verdict"] == "Supported"
+    assert saved["recommendation"] == "Minor revision" and saved["confidence"] == "High"

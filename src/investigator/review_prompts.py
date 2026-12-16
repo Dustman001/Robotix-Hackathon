@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from investigator.checks import CheckResult
+from investigator.i18n import Language
 from investigator.review_models import Claim, ExternalSource, FigureResult, WebSource
 
 DATA_RULE = (
@@ -29,7 +30,7 @@ CLAIMS_SYSTEM = (
     "tag where the quote is), 'section' (e.g. Abstract, Results) and 'printed_page' (the journal page "
     "number printed on that page, or empty); 'corrections' — one entry per published correction "
     "with 'source_file', 'page' (PDF page of the correction file) and 'change' (what it corrects). "
-    "Write in English. " + DATA_RULE
+    + DATA_RULE
 )
 
 FIGURE_SYSTEM = (
@@ -109,7 +110,7 @@ SYNTH_SYSTEM = (
     "when an independent external source states the correct value: give 'check_id', "
     "'paper_value' (as printed), 'suggested_value', 'explanation' and 'citations' including that "
     "external source (kind 'external', quote copied character-for-character); otherwise return an "
-    "empty list. Every citation has a 'stance'. Write in English. " + DATA_RULE
+    "empty list. Every citation has a 'stance'. " + DATA_RULE
 )
 
 COLLECTION_SYSTEM = (
@@ -118,12 +119,34 @@ COLLECTION_SYSTEM = (
     "that use the same data, cohort or samples (each with 'description' and 'paper_ids'), and "
     "'further_evidence' — what further evidence is needed. When papers do not overlap, return empty "
     "lists for conflicts or shared data: 'no conflicts found' is a valid result; never invent an "
-    "overlap. Web sources are context only. Write in English. " + DATA_RULE
+    "overlap. Web sources are context only. " + DATA_RULE
 )
 
 MIN_CLAIMS = 3
 MAX_CLAIMS = 7
 
+_SPANISH_RULE = (
+    "Write every free-text field (summaries, claim sentences, rationales, descriptions, notes, "
+    "problems, questions, explanations, reasons) in Spanish. Never translate text copied from a "
+    "source: keep 'quote', 'reported_text' and 'paper_value' character-for-character as printed, in "
+    "the source's language, and keep file paths, ids and figure labels as given. Keep every fixed "
+    "value exactly as listed above, in English (verdicts, recommendation, confidence, stances, "
+    "'yes'/'no'/'unclear', kinds, ops)."
+)
+
+
+def language_rule(language: Language) -> str:
+    """The rule appended to every system prompt whose output reaches the dossier as prose."""
+    return _SPANISH_RULE if language == "es" else "Write in English."
+
+
+def for_language(system: str, language: Language) -> str:
+    """``system`` with the dossier-language rule appended (after the data rule)."""
+    return f"{system} {language_rule(language)}"
+
+
+# No language rule here, ever: search queries stay English whatever the dossier language
+# (dossier-language D-5); most of the literature they search is in English.
 EXTERNAL_QUERY_SYSTEM = (
     "You write web search queries to verify a scientific paper's main claims against independent "
     "evidence: replications, meta-analyses, systematic reviews, guidelines, registries, later "

@@ -22,6 +22,7 @@ from investigator.collection import PaperInput, discover
 from investigator.config import Settings, get_settings
 from investigator.domain import ProviderChoice
 from investigator.firecrawl import FirecrawlClient
+from investigator.i18n import LANGUAGES
 from investigator.llm import factory
 from investigator.llm.base import PROVIDER_LEVEL_ERRORS, LimitedLLM, LLMClient
 from investigator.llm.factory import StagePlan
@@ -53,6 +54,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--paper", action="append", default=[], metavar="ID", help="review only this paper ID (repeatable)"
     )
     review.add_argument("--no-web", action="store_true", help="skip Firecrawl web context")
+    review.add_argument(
+        "--language",
+        choices=LANGUAGES,
+        default=None,
+        help="dossier language: en or es (default: INVESTIGATOR_DOSSIER_LANGUAGE, else en)",
+    )
     return parser
 
 
@@ -146,6 +153,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         field = ".".join(str(p) for p in first.get("loc", ()))
         print(f"investigator: invalid configuration: {field}: {first['msg']}", file=sys.stderr)
         return EXIT_USAGE
+    if args.language:
+        # a copy: the cached settings stay untouched; argparse choices already validated the value
+        settings = settings.model_copy(update={"dossier_language": args.language})
     logging_setup.configure(settings.log_level)
     try:
         papers = _validate(args.papers, args.out, args.paper)

@@ -221,6 +221,7 @@ uv run investigator review Papers --out review-output
 | `--out DIR` | where the dossiers and `index.html` go (required) |
 | `--paper ID` | review only this paper; repeat for several |
 | `--no-web` | skip Firecrawl: no web search, only `external/` documents verify claims |
+| `--language en\|es` | dossier language (default: `INVESTIGATOR_DOSSIER_LANGUAGE`, else `en`) |
 
 Then open `review-output/index.html`. Exit code 0 = all papers reviewed, 1 = at least one paper
 failed (its dossier explains why; the others are complete), 2 = usage or provider error (bad
@@ -355,6 +356,23 @@ uv run investigator review Papers --out review-output-local --paper 03_Strittmat
 - Local models are slow; one paper's claim extraction on a 20B model can take several minutes.
   Raise `INVESTIGATOR_LLM_TIMEOUT_S` if calls time out.
 
+### Example 5: a Spanish dossier
+
+```bash
+uv run investigator review Papers --out review-output-es --language es
+```
+
+Any of the examples above takes `--language es`, or set `INVESTIGATOR_DOSSIER_LANGUAGE=es` in
+`.env`. The model writes the summary, claims, rationales, problems and questions in Spanish, and
+the HTML labels and warnings are Spanish too. Some things stay as they are:
+
+- Quotes stay in the paper's own language, copied as printed, because each one is verified
+  against the PDF page.
+- Search queries stay in English: most of the literature they search is in English.
+- `dossier.json` and `collection.json` keep the English values for verdicts, recommendation and
+  confidence, and record the language in `language`.
+- Technical notes (data-check reasons, source notes, provider error text) stay in English.
+
 ## Output
 
 ```
@@ -418,6 +436,7 @@ All keys and defaults are in `.env.example`. The most relevant:
 | `INVESTIGATOR_LOCAL_SUPPORTS_IMAGES` | `false` | Allow the figures stage on that endpoint |
 | `INVESTIGATOR_LOCAL_STRUCTURED_OUTPUT` | `auto` | `schema`, `prompt`, or `auto` (schema, falling back to prompt) |
 | `INVESTIGATOR_LOCAL_MAX_OUTPUT_TOKENS` / `_REPAIR_ATTEMPTS` | — / 1 | Output limit / JSON repair turns |
+| `INVESTIGATOR_DOSSIER_LANGUAGE` | `en` | Dossier language, `en` or `es`; `--language` overrides it |
 | `INVESTIGATOR_LOG_LEVEL` | `INFO` | `DEBUG` for more detail |
 
 ### Per-stage providers

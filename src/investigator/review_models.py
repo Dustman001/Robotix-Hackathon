@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from investigator.checks import CheckResult, CheckSpec
 from investigator.collection import DataKind, FileRole
 from investigator.domain import LLMOutput
+from investigator.i18n import Language
 
 Verdict = Literal[
     "Supported", "Partially supported", "Not supported", "Not independently verified", "Cannot be assessed"
@@ -279,6 +280,8 @@ class Dossier(BaseModel):
     confidence: Confidence | None = None
     confidence_reason: str = ""
     warnings: list[str] = Field(default_factory=list)
+    # dossier-language: the language of the prose and labels; the default keeps older files valid
+    language: Language = "en"
     pdf_href: str = ""
     llm_calls: int = 0
     duration_s: float = 0.0
@@ -320,6 +323,8 @@ class RunInfo(BaseModel):
     # per-stage-providers: defaults keep older collection.json files and callers valid
     stages: list[StageProvider] = Field(default_factory=list)
     providers: list[ProviderUsage] = Field(default_factory=list)
+    # dossier-language: defaults keep older collection.json files valid
+    language: Language = "en"
 
 
 class CollectionSummary(BaseModel):

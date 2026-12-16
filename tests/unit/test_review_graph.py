@@ -20,6 +20,7 @@ from review_fakes import (
 )
 from review_fixtures import PAPER_PAGES, make_paper, spec
 
+from investigator import review_prompts as prompts
 from investigator.collection import discover
 from investigator.config import Settings
 from investigator.domain import STAGES, ProviderChoice
@@ -598,3 +599,95 @@ async def test_provider_level_error_in_stage_client_aborts(tmp_path: Path) -> No
     deps = replace(_deps(tmp_path, ReviewFakeLLM(), FakeWeb()), stage_llms={"queries": broken})
     with pytest.raises(LLMAuthError):
         await run_review(discover(root), deps, PLAN)
+
+
+# --- dossier-language ---------------------------------------------------------------------------
+
+PROSE_SCHEMAS = {
+    "ClaimsExtraction",
+    "FigureReading",
+    "DataCheckPlan",
+    "CodeReview",
+    "ClaimAssessment",
+    "DossierSynthesis",
+}
+
+
+async def test_spanish_run_prompts_and_dossier(tmp_path: Path) -> None:
+    # AC-3, AC-5, AC-6: prose stages get the Spanish rule, query planning does not; quotes still verify
+    llm = ReviewFakeLLM()
+    root = tmp_path / "papers"
+    make_paper(root, with_code=True)
+    d = await review_paper(discover(root)[0], _deps(tmp_path, llm, FakeWeb(), dossier_language="es"))
+    assert d.status == "ok", d.error
+    rule = prompts.language_rule("es")
+    seen = {schema for schema, _ in llm.systems}
+    assert seen >= PROSE_SCHEMAS and "ExternalQueryPlan" in seen
+    for schema, system in llm.systems:
+        assert (rule in system) == (schema in PROSE_SCHEMAS), schema
+    assert d.language == "es"
+    assert all(v.verdict == "Supported" for v in d.verdicts)
+    assert all(c.citation is not None for c in d.claims)
+    data_file = next(f for f in d.files if f.rel == "data/figure_1b_counts.csv")
+    assert data_file.note == "1 verificación(es) coincidieron"
+    # VD-2: the Files-table notes the code writes are Spanish too
+    notes = {f.rel: f.note for f in d.files}
+    assert notes["paper.pdf"].endswith(" páginas")
+    assert notes["code/analysis.py"] == "solo se leyó; el código aportado nunca se ejecuta"
+    saved = json.loads((tmp_path / "out" / "01_Test_Paper" / "dossier.json").read_text(encoding="utf-8"))
+    assert saved["language"] == "es" and saved["verdicts"][0]["verdict"] == "Supported"
+
+
+async def test_english_run_prompts_say_write_in_english(tmp_path: Path) -> None:
+    # EC-8: the default run is English and every prose stage says so
+    llm = ReviewFakeLLM()
+    d = await _review(tmp_path, llm, FakeWeb())
+    assert d.language == "en"
+    assert all(s.endswith("Write in English.") for schema, s in llm.systems if schema in PROSE_SCHEMAS)
+
+
+async def test_spanish_warnings(tmp_path: Path) -> None:
+    # AC-4: code-written warnings and verdict notes are Spanish
+    few = CLAIMS.model_copy(update={"claims": CLAIMS.claims[:2]})
+    root = tmp_path / "papers"
+    make_paper(root)
+    d = await review_paper(
+        discover(root)[0], _deps(tmp_path, ReviewFakeLLM(claims=few), dossier_language="es")
+    )
+    assert "Se identificaron menos de 3 afirmaciones principales (2)." in d.warnings
+    assert any(w.startswith("La búsqueda web externa está desactivada") for w in d.warnings)
+    assert not any("Fewer than" in w for w in d.warnings)
+    notes = [v.enforcement_note for v in d.verdicts if v.enforcement_note]
+    assert notes and all(n.startswith("Veredicto del modelo “Respaldada” cambiado a") for n in notes)
+
+
+async def test_collection_language_and_note_in_spanish(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # AC-7, AC-9: one paper → Spanish "nothing to compare" note, run.language, log line
+    root = tmp_path / "papers"
+    make_paper(root, "01_A")
+    llm = ReviewFakeLLM()
+    with caplog.at_level("INFO", logger="investigator.review_graph"):
+        result = await run_review(
+            discover(root), _deps(tmp_path, llm, FakeWeb(), dossier_language="es"), PLAN
+        )
+    assert result.summary.note == "Solo hay un dossier completo: no hay nada que comparar entre artículos."
+    assert result.run.language == "es"
+    assert any("review started" in r.message and "language=es" in r.message for r in caplog.records)
+    collection = json.loads((tmp_path / "out" / "collection.json").read_text(encoding="utf-8"))
+    assert collection["run"]["language"] == "es"
+    assert any(
+        schema == "CollectionSynthesis" and prompts.language_rule("es") in s for schema, s in llm.systems
+    )
+    assert '<html lang="es">' in (tmp_path / "out" / "index.html").read_text(encoding="utf-8")
+
+
+async def test_unreadable_data_file_note_in_spanish(tmp_path: Path) -> None:
+    # CR-1: the Files-table note of a data file that cannot be read follows the dossier language
+    root = tmp_path / "papers"
+    folder = make_paper(root)
+    (folder / "data" / "broken.xlsx").write_bytes(b"not a workbook")
+    d = await review_paper(discover(root)[0], _deps(tmp_path, ReviewFakeLLM(), dossier_language="es"))
+    broken = next(f for f in d.files if f.rel == "data/broken.xlsx")
+    assert broken.status == "not_read" and broken.note.startswith("no se pudo leer: ")

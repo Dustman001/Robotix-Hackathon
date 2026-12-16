@@ -1,0 +1,3 @@
+# base: feature/investigator @ 34fbca5 (origin/main is unrelated); commands: ruff check . / ruff format --check . / mypy / pytest -q
+# results: ruff 0, mypy 0 (27 files), pytest 475 passed 0 failed 7 deselected
+lint|format|ai-tasks/dossier-language/plan.md

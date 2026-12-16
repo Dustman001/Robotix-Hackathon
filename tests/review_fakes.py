@@ -191,6 +191,7 @@ class ReviewFakeLLM:
         self.errors = errors or {}
         self.delay_s = delay_s
         self.calls: list[tuple[str, str, int]] = []  # schema, user, number of images
+        self.systems: list[tuple[str, str]] = []  # schema, system prompt
         self.usage = Usage()
         self.in_flight = 0
         self.max_in_flight = 0
@@ -199,6 +200,7 @@ class ReviewFakeLLM:
         self, *, system: str, user: str, schema: type[Any], images: Sequence[ImageInput] = ()
     ) -> Any:
         self.calls.append((schema.__name__, user, len(images)))
+        self.systems.append((schema.__name__, system))
         self.usage.add(10, 5)
         self.in_flight += 1
         self.max_in_flight = max(self.max_in_flight, self.in_flight)

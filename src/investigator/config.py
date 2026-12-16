@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from investigator.domain import PROVIDERS, STAGES, ChoiceProvider, ProviderName, Stage
+from investigator.i18n import Language
 
 STAGE_TARGET_PROVIDERS: tuple[ChoiceProvider, ...] = ("anthropic", "openai", "google", "claude-cli", "local")
 
@@ -84,6 +85,7 @@ class Settings(BaseSettings):
     min_source_chars: int = Field(default=500, ge=0, le=10_000)
 
     log_level: str = "INFO"
+    dossier_language: Language = "en"  # dossier-language: en | es
 
     @field_validator("provider_priority", mode="before")
     @classmethod
@@ -124,6 +126,12 @@ class Settings(BaseSettings):
     def _empty_is_none(cls, value: Any) -> Any:
         # .env.example leaves it blank, meaning "the server's default"
         return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("dossier_language", mode="before")
+    @classmethod
+    def _normalise_language(cls, value: Any) -> Any:
+        # " ES " -> "es"; the Literal then rejects anything but en / es
+        return value.strip().lower() if isinstance(value, str) else value
 
     @field_validator("local_base_url")
     @classmethod

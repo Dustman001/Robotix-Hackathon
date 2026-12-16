@@ -3,7 +3,14 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from investigator.review_models import LLM_OUTPUT_MODELS, ExternalQueryPlan, ExternalSource, WebSource
+from investigator.review_models import (
+    LLM_OUTPUT_MODELS,
+    Dossier,
+    ExternalQueryPlan,
+    ExternalSource,
+    RunInfo,
+    WebSource,
+)
 
 
 def _walk(schema: Any) -> list[dict[str, Any]]:
@@ -50,3 +57,26 @@ def test_external_source_text_not_serialised() -> None:
     )
     dumped = x.model_dump_json()
     assert "long scraped page text" not in dumped and "page one text" not in dumped
+
+
+def test_old_dossier_and_run_json_without_language_load_as_english() -> None:
+    # EC-7: dossier.json / collection.json written before dossier-language still validate
+    dossier = Dossier.model_validate({"paper_id": "01_A", "title": "A", "status": "ok"})
+    run = RunInfo.model_validate(
+        {
+            "started_at": "2026-12-01T10:00:00+00:00",
+            "duration_s": 1.0,
+            "provider": "p",
+            "model": "m",
+            "llm_calls": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "tokens_reported": False,
+            "firecrawl_calls": 0,
+            "web_enabled": False,
+            "web_all_failed": False,
+            "papers_ok": 1,
+            "papers_failed": 0,
+        }
+    )
+    assert dossier.language == "en" and run.language == "en"

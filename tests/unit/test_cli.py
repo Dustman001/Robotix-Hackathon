@@ -248,3 +248,57 @@ def test_all_clients_closed_on_failure(tmp_path: Path, monkeypatch: pytest.Monke
     _settings_from_env(monkeypatch)
     assert cli.main(_args(tmp_path)) == 2
     assert broken.closed and local.closed  # the first close raised; the second still ran
+
+
+# --- dossier-language (Task 9) ---
+
+
+def _index(tmp_path: Path) -> str:
+    return (tmp_path / "out" / "index.html").read_text(encoding="utf-8")
+
+
+def test_language_flag_overrides_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_llm: ReviewFakeLLM
+) -> None:
+    # AC-2
+    _settings_from_env(monkeypatch, DOSSIER_LANGUAGE="en")
+    assert cli.main([*_args(tmp_path), "--language", "es"]) == 0
+    assert '<html lang="es">' in _index(tmp_path)
+    dossier = (tmp_path / "out" / "01_Test_Paper" / "dossier.html").read_text(encoding="utf-8")
+    assert '<html lang="es">' in dossier
+
+
+def test_language_from_env_when_no_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_llm: ReviewFakeLLM
+) -> None:
+    # AC-1
+    _settings_from_env(monkeypatch, DOSSIER_LANGUAGE=" ES ")
+    assert cli.main(_args(tmp_path)) == 0
+    assert '<html lang="es">' in _index(tmp_path)
+
+
+def test_language_defaults_to_english(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_llm: ReviewFakeLLM
+) -> None:
+    monkeypatch.delenv("INVESTIGATOR_DOSSIER_LANGUAGE", raising=False)
+    _settings_from_env(monkeypatch)
+    assert cli.main(_args(tmp_path)) == 0
+    assert '<html lang="en">' in _index(tmp_path)
+
+
+def test_invalid_language_flag_is_usage_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # EC-1
+    with pytest.raises(SystemExit) as info:
+        cli.main([*_args(tmp_path), "--language", "fr"])
+    assert info.value.code == 2
+    assert "invalid choice: 'fr'" in capsys.readouterr().err
+
+
+def test_invalid_language_env_exit_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # EC-1
+    _settings_from_env(monkeypatch, DOSSIER_LANGUAGE="fr")
+    assert cli.main(_args(tmp_path)) == 2
+    assert "invalid configuration: dossier_language" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()

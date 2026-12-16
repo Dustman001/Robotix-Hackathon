@@ -11,6 +11,7 @@ from investigator.collection import PaperInput, discover
 from investigator.config import Settings
 from investigator.domain import Source
 from investigator.external_evidence import (
+    _search_warnings,
     cap_queries,
     gather_external,
     is_same_publication,
@@ -423,3 +424,40 @@ def test_pdf_pages_capped_keep_boundaries() -> None:
 
     assert _cap_pages(["aaaa", "bbbb", "cccc"], 6) == (["aaaa", "bb"], True)
     assert _cap_pages(["aa", "bb"], 10) == (["aa", "bb"], False)
+
+
+async def test_search_warnings_in_spanish(tmp_path: Path) -> None:
+    # AC-4: counts and claim ids survive translation
+    web = SearchWeb({"q1": [_src(INDEPENDENT)]})
+    ev = await gather_external(
+        _paper(tmp_path), _claims(), [],
+        llm=QueryLLM(_plan(("C1", "", "q1"), ("C2", "", "q2"))), web=web,
+        settings=_settings(dossier_language="es"),
+    )  # fmt: skip
+    assert ev.warnings == [
+        "1 de 2 búsquedas externas no devolvieron resultados "
+        "(puede que el buscador esté limitando las peticiones).",
+        "No se encontró ninguna fuente independiente para la(s) afirmación(es) C2: "
+        "no se pueden verificar de forma independiente.",
+    ]
+    queries = [ExternalQuery(claim_id="C1", check_id="", query="q1")]
+    assert _search_warnings(queries, [], 1, [], "es") == [
+        "Ninguna búsqueda externa devolvió resultados (0 fallaron, 1 no devolvieron nada; puede que el "
+        "buscador esté limitando las peticiones): las afirmaciones no se pudieron verificar de forma "
+        "independiente."
+    ]
+
+
+async def test_no_web_no_external_warning_in_spanish(tmp_path: Path) -> None:
+    ev = await gather_external(
+        _paper(tmp_path),
+        _claims(),
+        [],
+        llm=QueryLLM(_plan()),
+        web=None,
+        settings=_settings(dossier_language="es"),
+    )
+    assert ev.warnings == [
+        "La búsqueda web externa está desactivada y no hay carpeta external/: "
+        "las afirmaciones no se pueden verificar de forma independiente."
+    ]

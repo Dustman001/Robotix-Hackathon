@@ -3,6 +3,10 @@
 Autoescaping is on and no template marks text ``|safe``: paper and model text is untrusted
 (plan: Threat considerations, "HTML output"). Links come only from ``Citation.href`` and the
 hrefs built in :mod:`investigator.citations`. Files are written atomically (tmp + replace).
+
+Labels come from :mod:`investigator.i18n` in the dossier's (or run's) language: templates call
+``tr(key)`` for catalog text and ``lbl(value)`` for enum display labels; both return plain ``str``
+(never ``Markup``), so autoescaping still applies. CSS classes keep the English enum values.
 """
 
 from __future__ import annotations
@@ -10,29 +14,18 @@ from __future__ import annotations
 import json
 import os
 from collections import Counter
+from functools import partial
 from pathlib import Path
 
 from jinja2 import Environment, PackageLoader, StrictUndefined, select_autoescape
 
 from investigator.citations import href_for_url
+from investigator.i18n import Language, kind_labels, label, sections, t, web_purpose
 from investigator.review_models import CollectionSummary, Dossier, RunInfo
 
-SECTIONS = (
-    "1. Summary",
-    "2. Main claims",
-    "3. Evidence check",
-    "4. Data and code check",
-    "5. Reporting gaps",
-    "6. Questions for the authors",
-    "7. Recommendation",
-)
-
-KIND_LABELS = {
-    "extract": "extract from the publication (recomputation only)",
-    "author": "author data",
-    "documentation": "documentation",
-    "unknown": "unknown kind (not in sources.csv)",
-}
+# The English titles and kind labels (kept for callers and tests that import them)
+SECTIONS = sections("en")
+KIND_LABELS = kind_labels("en")
 
 _env = Environment(
     loader=PackageLoader("investigator", "report_templates"),
@@ -51,9 +44,25 @@ def write_atomic(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
+def _language_vars(language: Language) -> dict[str, object]:
+    """Template variables for one language: ``lang``, ``tr`` (catalog text), ``lbl`` (enum labels),
+    ``purpose`` (web source purposes)."""
+    return {
+        "lang": language,
+        "tr": partial(t, language),
+        "lbl": partial(label, language),
+        "purpose": partial(web_purpose, language),
+    }
+
+
 def dossier_html(dossier: Dossier) -> str:
+    language = dossier.language
     return _env.get_template("dossier.html").render(
-        d=dossier, sections=SECTIONS, kind_labels=KIND_LABELS, verdict_class=_verdict_class
+        d=dossier,
+        sections=sections(language),
+        kind_labels=kind_labels(language),
+        verdict_class=_verdict_class,
+        **_language_vars(language),
     )
 
 
@@ -75,7 +84,7 @@ def index_html(summary: CollectionSummary, dossiers: list[Dossier], run: RunInfo
         counts = Counter(v.verdict for v in d.verdicts)
         rows.append({"d": d, "counts": dict(counts)})
     return _env.get_template("index.html").render(
-        summary=summary, rows=rows, run=run, verdict_class=_verdict_class
+        summary=summary, rows=rows, run=run, verdict_class=_verdict_class, **_language_vars(run.language)
     )
 
 

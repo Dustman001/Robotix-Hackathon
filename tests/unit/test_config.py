@@ -207,3 +207,23 @@ def test_blank_local_values_from_env_example_parse(
         monkeypatch.setenv(f"INVESTIGATOR_{key}", "")
     s = _settings()
     assert s.stage_providers == {} and s.local_max_output_tokens is None and s.local_base_url == ""
+
+
+def test_dossier_language_defaults_to_english(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("INVESTIGATOR_DOSSIER_LANGUAGE", raising=False)
+    assert _settings().dossier_language == "en"
+
+
+@pytest.mark.parametrize("value", ["es", " ES ", "Es"])
+def test_dossier_language_from_env(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("INVESTIGATOR_DOSSIER_LANGUAGE", value)
+    assert _settings().dossier_language == "es"
+
+
+def test_dossier_language_rejects_other_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    # EC-1
+    monkeypatch.setenv("INVESTIGATOR_DOSSIER_LANGUAGE", "fr")
+    with pytest.raises(ValidationError) as info:
+        _settings()
+    message = str(info.value)
+    assert "dossier_language" in message and "'en'" in message and "'es'" in message
